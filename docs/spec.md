@@ -193,6 +193,19 @@ Routing. A child job reports to whoever holds its parent, when that is not the o
 
 No commit in a space carries a `Co-Authored-By` line for an AI agent: the author and the `Executor` trailer already say who did the work. The commit-msg hook refuses one, for every executor including the owner.
 
+### Signatures
+
+Every commit in a space is signed with the committer's own SSH key (`solos setup --signing-key <key>` turns signing on for each checkout). The space's `allowed_signers` file lists one line per executor, `<executor> namespaces="git" <public key>`, and only the owner changes it.
+
+`solos check --commits <from>..<to>` checks a range of commits; the space's CI runs it on every push (`templates/space-ci.yml`). Each commit must:
+
+1. have a good signature from a key in `allowed_signers`, as that file stood before the range plus changes the owner signed inside it, so a push cannot authorise a key it adds itself;
+2. be signed by the executor its `Executor:` trailer names, if it has one;
+3. if it is a hand commit on a job (`Job:` trailer, no `Via: solos`), be signed by the owner or the job's claim holder at that commit;
+4. if it changes `allowed_signers`, `executors.json` or `space.json`, be signed by the owner.
+
+A failing check fails the CI run, and GitHub notifies the owner.
+
 ## Pushing
 
 - **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `job answer`, `end`, `handoff`, `job take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.

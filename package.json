@@ -1,6 +1,6 @@
 {
   "name": "solos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "SOLOS: a terminal-first operating system for a one-person business and life, run by people and AI agents through one command.",
   "license": "MIT",
   "type": "module",

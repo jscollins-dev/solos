@@ -17,6 +17,13 @@ jobs:
         run: git clone --quiet --depth 1 --branch "v$(node -p 'require("./space.json").core')" "${{ vars.SOLOS_CORE_REPO }}" "$RUNNER_TEMP/solos"
       - name: Check the space
         run: node "$RUNNER_TEMP/solos/cli/solos.mjs" check --all
+      - name: Check signatures and claims on the pushed commits
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A new branch or a force push has no usable "before"; check the newest commit only.
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git merge-base --is-ancestor "$BEFORE" HEAD; then RANGE="$BEFORE..HEAD"; else RANGE="HEAD^!"; fi
+          node "$RUNNER_TEMP/solos/cli/solos.mjs" check --commits "$RANGE"
       - name: Scan the pushed commits for secrets
         env:
           BEFORE: ${{ github.event.before }}

@@ -4,11 +4,12 @@ import path from 'node:path';
 import { parse, JOB_FIELDS, OPTIONAL_FIELDS } from '../lib/frontmatter.mjs';
 import { listJobFiles, STATUSES, CLAIMABLE } from '../lib/jobs.mjs';
 import { today } from '../lib/config.mjs';
-import { refuse, SolosError } from '../lib/errors.mjs';
+import { refuse, usage, SolosError } from '../lib/errors.mjs';
+import { checkCommits } from '../lib/signers.mjs';
 
 export const meta = {
-  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims.',
-  usage: 'solos check [--all]', booleans: ['all'], freezeCheck: false,
+  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits.',
+  usage: 'solos check [--all] [--commits <from>..<to>]', booleans: ['all'], freezeCheck: false,
 };
 
 const STALE_DAYS = 2;
@@ -98,6 +99,7 @@ export async function run(ctx) {
     if (e instanceof SolosError) throw e;
     refuse(`space.json or executors.json cannot be read: ${e.message}`, 'Fix the file by hand, then run `solos check` again.');
   }
+  if (args.flags.commits !== undefined) return commits(space, args.flags.commits, out);
   const problems = [];
   const add = (p, problem) => problems.push({ path: p, problem });
 
@@ -135,5 +137,22 @@ export async function run(ctx) {
   for (const x of problems) out.line(`${x.path}: ${x.problem}`);
   out.line(`\n${problems.length} problem${problems.length === 1 ? '' : 's'}.`);
   out.next(`${space.owner} fixes these by hand (the hooks refuse job frontmatter edits from others)`, 'solos check again to confirm');
+  process.exitCode = 1;
+}
+
+// --commits <range>: every commit signed by a key in allowed_signers, by the executor it names, and by the claim
+// holder for hand commits on a job (lib/signers.mjs). CI runs it on each push's range.
+function commits(space, range, out) {
+  if (typeof range !== 'string' || !range) usage('Which commits?', 'solos check --commits <from>..<to>, for example origin/main..HEAD.');
+  const { checked, problems } = checkCommits(space, range);
+  out.set('ok', problems.length === 0).set('checked', checked).set('problems', problems);
+  if (!problems.length) {
+    out.line(`${space.name}: ${checked} commit${checked === 1 ? '' : 's'} signed and matching their claims.`);
+    return;
+  }
+  for (const p of problems) out.line(`${p.commit} ${p.subject}: ${p.problem}`);
+  out.line(`\n${problems.length} problem${problems.length === 1 ? '' : 's'} in ${checked} commit${checked === 1 ? '' : 's'}.`);
+  out.next(`a commit made outside solos or without signing: tell ${space.owner}; history is only rewritten by ${space.owner}`,
+    'an executor without a key in allowed_signers: solos setup --signing-key <key>, then the owner adds the line it prints');
   process.exitCode = 1;
 }
