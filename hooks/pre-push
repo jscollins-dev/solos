@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+// To a public remote (config public.json), refuses a push whose tree or new commits carry a string from the
+// owner's leak list (config leak-check.txt), or a commit by an email not in allowed_emails. Other pushes pass.
+import fs from 'node:fs';
+import { git } from '../cli/lib/git.mjs';
+import { configPath } from '../cli/lib/config.mjs';
+import { loadLeakList, loadPublic, isPublicRemote, scanTree, scanCommits, describe } from '../cli/lib/leaks.mjs';
+import { refuseHook } from '../cli/lib/guard.mjs';
+
+const cwd = process.cwd();
+const [remote, url = remote] = process.argv.slice(2);
+let config = null;
+try { config = configPath({ required: false }); } catch { config = null; }
+if (!config) process.exit(0);
+const pub = loadPublic(config);
+if (!isPublicRemote(url, pub) && !isPublicRemote(git(cwd, ['remote', 'get-url', remote ?? ''], { allowFail: true }) ?? '', pub)) process.exit(0);
+
+const list = loadLeakList(config);
+const ZERO = /^0+$/;
+const problems = [];
+for (const l of fs.readFileSync(0, 'utf8').split('\n')) {
+  const [localRef, localSha, remoteRef, remoteSha] = l.trim().split(/\s+/);
+  if (!localSha || ZERO.test(localSha)) continue; // a deletion is always allowed
+  const known = remoteSha && !ZERO.test(remoteSha) && git(cwd, ['cat-file', '-e', `${remoteSha}^{commit}`], { allowFail: true }) !== null;
+  const range = known ? `${remoteSha}..${localSha}` : localSha;
+  const here = `${localRef} -> ${remoteRef}`;
+  for (const p of scanTree(cwd, localSha, list)) problems.push(`${here}: ${describe(p)}`);
+  for (const p of scanCommits(cwd, range, list, pub.allowed_emails)) problems.push(`${here}: ${describe(p)}`);
+}
+if (problems.length) {
+  refuseHook([`${url} is a public repo and this push carries strings from leak-check.txt or emails not in allowed_emails:`, ...problems],
+    `Remove or replace the strings in the files and commit. For a commit's message or email: rewrite it (git commit --amend, or git rebase -i with reword; set the author to an allowed email), then push again. A false hit means leak-check.txt in your config needs a change.`);
+}

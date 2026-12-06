@@ -4,7 +4,7 @@ The contract every part of the `solos` command follows. Code that disagrees with
 
 ## Words
 
-- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`.
+- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`, `public.json`.
 - **Space:** one repo of work (`solos-<name>`), with `space.json` at its root.
 - **Executor:** who runs a command, as `name@host` (for example `claude@laptop`). The owner is the executor named in `space.json` `owner` (for example `sam`).
 - **Job:** one markdown file with flat frontmatter. One job, one holder.
@@ -122,7 +122,7 @@ Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor:
 { "all": null, "executors": { "helper@server": { "why": "runaway", "at": "2026-12-05T10:00:00Z" } } }
 ```
 
-`all` is `null` or `{ "why", "at" }`. Every command except `doctor`, `show`, `jobs`, `who`, `bulletin`, `context`, `freeze`, `unfreeze` checks it first (after a best-effort `git pull` of config) and refuses with exit code 3 if this executor is frozen.
+`all` is `null` or `{ "why", "at" }`. Every command except `doctor`, `show`, `jobs`, `who`, `bulletin`, `context`, `freeze`, `unfreeze`, `leak-check` checks it first (after a best-effort `git pull` of config) and refuses with exit code 3 if this executor is frozen.
 
 ## Commits and trailers
 
@@ -149,6 +149,36 @@ Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `rele
 - **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `answer`, `end`, `handoff`, `take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
 - **Queues offline:** `checkpoint`, `note`, `job edit` without `--status`. If the push fails, the commit stays local and the command says to run `solos sync`.
 - **Push procedure:** `git pull --rebase`, then push. On rejection: pull with rebase, re-check the precondition (for example, the claim is still free or still ours), redo the change if the rebase conflicted, push again. Up to 5 tries. If a precondition fails after a pull, the local commit is undone (`git reset --hard` to the remote) and the command refuses.
+
+## Public repos and the leak check
+
+Some repos are public (the core, an example space). The owner keeps strings that must never appear in them (names, domains, account ids, client names, host names) in config `leak-check.txt`: one string per line, blank lines and lines starting with `#` skipped. The list is private and never copied into a public repo.
+
+Config `public.json` names the public repos:
+
+```json
+{
+  "repos": [
+    { "url": "git@git.example.com:someone/solos.git", "path": "~/solos/core" },
+    { "url": "https://git.example.com/someone/solos-example" }
+  ],
+  "allowed_emails": ["someone@users.noreply.example.com"]
+}
+```
+
+- `url` is compared loosely with a remote's URL: https and ssh forms of the same repo match, as do a trailing `.git`, a trailing `/` and any difference in case. A bare string in `repos` is read as `{ "url": "<string>" }`.
+- `path` (optional, `~` allowed) is a local checkout. `solos setup` sets `core.hooksPath` there so the pre-push hook runs; a missing checkout is reported, not cloned.
+- `allowed_emails` (optional): when not empty, every author and committer email pushed to a public repo must be one of these (case ignored).
+- A missing `public.json` means no repo is public. A missing `leak-check.txt` means no strings are checked.
+
+Matching is case-insensitive and whole-word: a listed `sam` matches `Sam` and `sam's` but not `sample` or `sam_x`. A word edge is only required where the string itself starts or ends with a letter, digit or `_`. The scan covers:
+
+- **Tree:** every tracked file at the commit, its path and, unless it is binary (a NUL byte in its first 8000 bytes), its contents.
+- **Commits:** author and committer names, the message, and author and committer emails (emails on `allowed_emails` are not scanned for strings).
+
+**`hooks/pre-push`** runs on every push. It finds config the same way the command does; with no config, or a remote not in `public.json`, it does nothing. For each pushed ref it scans the tree at the local commit and the commits in `<remote sha>..<local sha>` (every commit the local sha reaches when the ref is new on the remote, or the remote sha is unknown locally). Deleting a remote ref always passes. On any problem it refuses the whole push and lists each one as `file:line has "<string>"` or `commit <sha>: <where> ...`, with the fix. Printing the string is fine: the hook runs only on the owner's machines.
+
+**`solos leak-check [<path>] [--rev <rev>] [--json]`** runs the same tree scan at `<rev>` (default `HEAD`) and the commit scan over the whole history `<rev>` reaches, on any repo, public or not. Exit 0 when clean, 1 with the list otherwise; with `--json` the refusal carries `problems`: `[{ file, line, term }]` for files (`line` 0 means the file's path) and `[{ commit, where, line?, term?, email? }]` for commits.
 
 ## Output
 

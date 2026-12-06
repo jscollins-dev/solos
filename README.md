@@ -24,6 +24,8 @@ solos doctor
 
 `solos-config` is a small private repo with `spaces.json` (your spaces), `freeze.json` and your own rules. See the example space for the shape of a space.
 
+To keep private names out of public repos, list them in `leak-check.txt` and the public repos in `public.json` in your config; every push to a public repo is then checked, and `solos leak-check` checks any repo on demand (see "Public repos and the leak check" in `docs/spec.md`).
+
 ## A session
 
 ```sh

@@ -15,7 +15,7 @@ export class Out {
   }
   fail(err) {
     if (this.json) {
-      process.stdout.write(JSON.stringify({ ok: false, error: err.message, fix: err.fix || '', code: err.code || 5 }) + '\n');
+      process.stdout.write(JSON.stringify({ ok: false, ...(err.data || {}), error: err.message, fix: err.fix || '', code: err.code || 5 }) + '\n');
     } else {
       process.stderr.write(`Refused: ${err.message}\n` + (err.fix ? `Fix: ${err.fix}\n` : ''));
     }
