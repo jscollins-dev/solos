@@ -14,7 +14,8 @@ function splitStep(s) {
   const parts = []; let cur = ''; let q = null; let depth = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (q) { if (c === q) q = null; } else if (c === '"' || c === "'") q = c;
+    // A quote opens only where a value starts (after `:`, `[` or `,`), so an apostrophe in "the bakery's voice" is text.
+    if (q) { if (c === q) q = null; } else if ((c === '"' || c === "'") && /(^|[:\[,])\s*$/.test(cur)) q = c;
     else if (c === '[') depth++; else if (c === ']') depth--;
     else if (c === ',' && !depth && /^\s*[a-z_]+\s*:/.test(s.slice(i + 1))) { parts.push(cur); cur = ''; continue; }
     cur += c;

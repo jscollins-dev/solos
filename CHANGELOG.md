@@ -8,6 +8,8 @@ Each space pins the core version it was checked against (`"core"` in `space.json
   the remote's reason and undoes the commit, instead of retrying and saying "Push kept failing".
 - Space CI fails any force push: history should never be rewritten, and private repos on GitHub's free plan cannot
   block it.
+- Fixed: an apostrophe in a pipeline step's title ("the bakery's voice") was read as a quote, so the step lost the
+  keys after it.
 - `demo/race.sh`: two agents start the same job at the same moment, one wins and one is refused.
 - `docs/security.md`: who can do what, the three layers that enforce it, and the limits.
 

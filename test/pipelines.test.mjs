@@ -36,6 +36,11 @@ test('the parser reads the step subset: after lists, review_of, gate, model, and
   assert.equal(s('checks').title, 'Accessibility, SEO and readiness checks');
   assert.equal(s('go-live').gate, 'ship');
   assert.equal(parsePipeline('---\ntitle: T\nsteps:\n- { id: a, title: "Send it, note: twice" }\n---\n').steps[0].title, 'Send it, note: twice');
+  // An apostrophe inside a value is text, not a quote: the keys after it still count.
+  const apos = parsePipeline("---\ntitle: T\nsteps:\n- { id: a, title: Draft }\n- { id: b, title: Read it against the bakery's voice, review_of: a }\n---\n");
+  assert.deepEqual(apos.problems, []);
+  assert.equal(apos.steps[1].title, "Read it against the bakery's voice");
+  assert.equal(apos.steps[1].review_of, 'a');
 });
 
 test('the parser names the line of each problem', () => {
