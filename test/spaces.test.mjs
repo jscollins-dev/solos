@@ -67,5 +67,9 @@ test('space prefix renames jobs and records the prefix; refuses one in use or wh
   assert.equal(at(['job', 'show', 'T1']).code, 2);
   assert.equal(at(['job', 'new', 'test/development', 'Next']).json.id, 'Q3');
   assert.equal(JSON.parse(fs.readFileSync(path.join(o.config, 'spaces.json'), 'utf8')).spaces.find(s => s.name === 'test').prefix, 'Q');
+  // Another machine that has not pulled yet still lists the renamed jobs.
+  const b = w.machine('beta@m2');
+  execFileSync('git', ['reset', '-q', '--hard', 'HEAD~3'], { cwd: b.space });
+  assert.deepEqual(b.run(['jobs']).json.jobs.map(j => j.id), ['Q1', 'Q2', 'Q3']);
   w.cleanup();
 });

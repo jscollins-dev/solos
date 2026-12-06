@@ -2,6 +2,7 @@
 import { listJobs, OPEN_STATUSES } from '../lib/jobs.mjs';
 import { listScope } from '../lib/config.mjs';
 import { refresh } from '../lib/session.mjs';
+import { Space } from '../lib/space.mjs';
 
 export const meta = {
   name: 'jobs', summary: 'Lists jobs in every space here, one space (bakery) or one area (bakery/marketing).',
@@ -14,8 +15,9 @@ export async function run(ctx) {
   const { spaces, area } = listScope(args);
   const many = spaces.length > 1;
   const rows = [];
-  for (const space of spaces) {
+  for (let space of spaces) {
     if (!f.local) refresh(space); // best effort: show the latest state; --local reads the checkout as is
+    space = new Space(space.root); // re-read: the pull may have changed space.json (a new job prefix)
     const num = j => Number(j.id.slice(space.prefix.length));
     let jobs = listJobs(space);
     if (f.open) jobs = jobs.filter(j => OPEN_STATUSES.includes(j.data.status));

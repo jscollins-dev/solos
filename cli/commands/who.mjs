@@ -3,6 +3,7 @@ import { listJobs } from '../lib/jobs.mjs';
 import { listClaims, removeClaim } from '../lib/claims.mjs';
 import { listScope } from '../lib/config.mjs';
 import { refresh } from '../lib/session.mjs';
+import { Space } from '../lib/space.mjs';
 
 export const meta = { name: 'who', summary: 'Shows every claimed job: holder, session, since, last checkpoint.', usage: 'solos who [<space>[/<area>]]', freezeCheck: false };
 
@@ -10,8 +11,9 @@ export async function run(ctx) {
   const { args, out } = ctx;
   const { spaces, area } = listScope(args);
   const rows = [];
-  for (const space of spaces) {
+  for (let space of spaces) {
     if (!args.flags.local) refresh(space); // best effort: show the latest state; --local reads the checkout as is
+    space = new Space(space.root); // re-read: the pull may have changed space.json (a new job prefix)
     const all = listJobs(space);
     // Local claim records the job files no longer back are stale (spec: "Finding things").
     for (const rec of listClaims(space.name)) {
