@@ -53,10 +53,16 @@ export async function run(ctx) {
   if (key && !fs.existsSync(key + '.pub')) refuse(`No public key at ${key}.pub.`, 'Make one with ssh-keygen -t ed25519 -f <path>.');
   const repos = [config];
   for (const s of loadSpaces(config)) {
+    // A space may list the executors allowed on it; others never get a checkout (the never-mix rule).
+    if (Array.isArray(s.executors) && !s.executors.includes(exec) && !s.executors.includes(exec.split('@')[0])) {
+      out.line(`- ${s.name}: skipped, ${exec} is not listed for this space`); continue;
+    }
     if (!fs.existsSync(path.join(s.path, 'space.json'))) {
       if (!s.repo) { out.line(`! ${s.name}: not checked out at ${s.path} and no repo given in spaces.json`); continue; }
       fs.mkdirSync(path.dirname(s.path), { recursive: true });
-      git(path.dirname(s.path), ['clone', '--quiet', s.repo, s.path]);
+      if (git(path.dirname(s.path), ['clone', '--quiet', s.repo, s.path], { allowFail: true }) === null) {
+        out.line(`! ${s.name}: could not clone ${s.repo} (no access yet?); rerun solos setup once access is in place`); continue;
+      }
       done.push(`cloned ${s.name} to ${s.path}`);
     }
     repos.push(s.path);

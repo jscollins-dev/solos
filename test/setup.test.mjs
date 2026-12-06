@@ -35,3 +35,21 @@ test('setup without a config refuses with a fix', () => {
   assert.equal(r.code, 2); assert.match(r.json.fix, /--config/);
   w.cleanup();
 });
+
+test('setup skips spaces that do not list this executor, and keeps going when a clone fails', () => {
+  const w = world();
+  const fakeHome = path.join(w.root, 'userhome2'); fs.mkdirSync(fakeHome);
+  const base = path.join(w.root, 'fresh2'); const cfg = path.join(base, 'config');
+  execFileSync('git', ['clone', '-q', w.configRemote, cfg]);
+  fs.writeFileSync(path.join(cfg, 'spaces.json'), JSON.stringify({ spaces: [
+    { name: 'test', repo: w.spaceRemote, path: path.join(base, 'test'), executors: ['alpha'] },
+    { name: 'private', repo: w.spaceRemote, path: path.join(base, 'private'), executors: ['owner'] },
+    { name: 'gone', repo: path.join(w.root, 'missing.git'), path: path.join(base, 'gone') },
+  ] }));
+  const env = { ...process.env, HOME: fakeHome, SOLOS_STATE: path.join(w.root, 'st2') }; delete env.SOLOS_CONFIG; delete env.SOLOS_EXECUTOR;
+  const r = solos(['setup', '--config', cfg, '--executor', 'alpha@m1'], { cwd: w.root, env });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(fs.existsSync(path.join(base, 'test', 'space.json')));
+  assert.ok(!fs.existsSync(path.join(base, 'private')), 'a space not listing the executor is never cloned');
+  w.cleanup();
+});

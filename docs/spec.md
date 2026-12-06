@@ -16,6 +16,8 @@ The contract every part of the `solos` command follows. Code that disagrees with
 |---|---|
 | Config | `$SOLOS_CONFIG` (a path), else the path in `~/.config/solos/config` |
 | Space | `--space <name>` (looked up in config `spaces.json`), else the nearest `space.json` above the current folder |
+
+`spaces.json` (config root): `{ "spaces": [{ "name", "repo", "path", "executors" }] }`. `executors` (optional) lists who may have a checkout of that space, by executor or by user name (`claude` covers `claude@box`); `solos setup` never clones a space for anyone not listed.
 | Executor | `$SOLOS_EXECUTOR`, else the first line of `~/.config/solos/executor`, else refuse |
 | Local state | `$SOLOS_STATE` (a folder), else `~/.local/state/solos` |
 | Today | `$SOLOS_TODAY` (YYYY-MM-DD, for tests), else the local date |
