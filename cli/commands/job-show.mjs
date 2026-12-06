@@ -17,6 +17,12 @@ export async function run(ctx) {
   if (r.deps.length) out.line(`Depends on: ${depList(r.deps)}`);
   if (r.reviewed) out.line(`Review of: ${r.reviewed.id} (${r.reviewed.status})`);
   if (!finished && !r.ready) out.line(notReadyText(job.id, r) + (r.stuck ? ` ${stuckFix(space, job.id, r)}` : ''));
+  // A parent lists its children (planned from a pipeline or made by hand) with their status.
+  const num = j => Number(j.id.slice(space.prefix.length));
+  const children = listJobs(space).filter(j => j.data.parent === job.id).sort((a, b) => num(a) - num(b));
+  out.set('children', children.map(c => ({ id: c.id, title: c.data.title, status: c.data.status, step: c.data.step || 'none', holder: c.data.claimed_by })));
+  if (children.length) out.line(`Children (${children.filter(c => c.data.status === 'done').length} of ${children.length} done):`);
+  for (const c of children) out.line(`  ${c.id.padEnd(7)} ${c.data.status.padEnd(11)} ${c.data.step && c.data.step !== 'none' ? `${c.data.step}: ` : ''}${c.data.title}${c.claimed ? `   (${c.data.claimed_by})` : ''}`);
   out.line('').line(fs.readFileSync(job.path, 'utf8').replace(/\s*$/, ''));
   out.next(!finished && r.stuck ? `solos job edit ${job.id} --depends-on <ids>|none, or --review-of <id>|none` : job.claimed ? `solos context ${job.id}` : job.data.status === 'open' ? `solos start ${job.id}` : `solos jobs --open`);
 }

@@ -44,6 +44,10 @@ export async function run(ctx) {
     const parent = findJob(space, d.parent);
     add(`parent ${parent.id} (${parent.rel})`, `Title: ${parent.data.title}\nGoal: ${getSection(parent.body, 'Goal') || '(none)'}`);
   }
+  if (d.review_of && d.review_of !== 'none') {
+    let work = null; try { work = findJob(space, d.review_of); } catch {}
+    if (work) add(`review of ${work.id} (${work.rel})`, `Title: ${work.data.title}\nStatus: ${work.data.status}\nGoal: ${getSection(work.body, 'Goal') || '(none)'}\nLast: ${work.lastCheckpoint() || '(nothing yet)'}`);
+  }
   const config = configPath({ required: false });
   if (config) for (const p of filesIn(path.join(config, 'rules'), config)) addFile(p, config, 'config:');
   out.set('id', d.id).set('parts', parts);

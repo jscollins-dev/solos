@@ -29,7 +29,8 @@ export async function run(ctx) {
       const to = d.review !== 'none' && !owner ? 'review' : 'done';
       assertTransition(d.status, to);
       job.set('status', to).append(exec, 'done', outcome).touch();
-      if (to === 'review') { const who = supervisor(space, job); job.set('review', who); return { files: [job.save()], event: 'review', text: outcome, for: who }; }
+      // A gate (owner or ship) is the owner's to approve, never the orchestrator's.
+      if (to === 'review') { const who = ['owner', 'ship'].includes(d.gate) ? space.owner : supervisor(space, job); job.set('review', who); return { files: [job.save()], event: 'review', text: outcome, for: who }; }
       job.release();
       return { files: job.relocate(), event: 'done', text: outcome };
     },
