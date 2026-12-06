@@ -63,12 +63,11 @@ test('unsigned, mislabelled, unclaimed and owner-file commits are reported', () 
 
   const r = problems();
   assert.equal(r.code, 1);
-  const found = r.json.problems.map(p => `${p.subject}: ${p.problem}`);
-  assert.match(found[0], /^Unsigned work: is not signed/);
-  assert.match(found[1], /^Pretend to be the owner: says Executor: owner@m0 but is signed by alpha@m1/);
-  assert.match(found[2], new RegExp(`^Work on a job nobody gave me: is a hand commit on ${id} by alpha@m1, but nobody holds the claim`));
-  assert.match(found[3], /^Raise my own limit: changes executors\.json, which only owner may change/);
-  assert.equal(found.length, 4);
+  const all = r.json.problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
+  assert.match(all, /^Unsigned work: is not signed$/m);
+  assert.match(all, /^Pretend to be the owner: says Executor: owner@m0 but is signed by alpha@m1$/m);
+  assert.match(all, new RegExp(`^Work on a job nobody gave me: is a hand commit on ${id} by alpha@m1, but nobody holds the claim$`, 'm'));
+  assert.match(all, /^Raise my own limit: changes executors\.json, which only owner may change/m);
   void owner;
   w.cleanup();
 });
@@ -87,9 +86,9 @@ test('a push cannot authorise its own new key', () => {
 
   const r = alpha.run(['check', '--commits', `${base}..HEAD`]);
   assert.equal(r.code, 1);
-  const found = r.json.problems.map(p => `${p.subject}: ${p.problem}`);
-  assert.match(found[0], /^Add a key: changes allowed_signers, which only owner may change/);
-  assert.match(found[1], /^Work as the new key: has no good signature from a key in allowed_signers/);
+  const all = r.json.problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
+  assert.match(all, /^Add a key: changes allowed_signers, which only owner may change/m);
+  assert.match(all, /^Work as the new key: has no good signature from a key in allowed_signers/m);
   w.cleanup();
 });
 
@@ -100,5 +99,73 @@ test('a hand commit by the claim holder passes', () => {
   alpha.git('add', 'notes.md');
   commit(alpha, `Hand work\n\nJob: ${id}`);
   ok(alpha.run(['check', '--commits', `${base}..HEAD`]));
+  w.cleanup();
+});
+
+// Two signed executors, each holding a job, for the after-the-fact rules on hand and forged commits.
+function twoHolders() {
+  const w = world();
+  const owner = w.machine('owner@m0'); const alpha = w.machine('alpha@m1'); const beta = w.machine('beta@m2');
+  const keys = { 'owner@m0': signWith(w, owner, 'owner'), 'alpha@m1': signWith(w, alpha, 'alpha'), 'beta@m2': signWith(w, beta, 'beta') };
+  edit(owner, 'allowed_signers', () => Object.entries(keys).map(([p, k]) => `${p} namespaces="git" ${k}`).join('\n') + '\n');
+  owner.git('add', 'allowed_signers');
+  commit(owner, 'Add signing keys');
+  owner.git('push', '-q');
+  const a = ok(owner.run(['job', 'new', '--area', 'development', 'Alpha job'])).id;
+  const b = ok(owner.run(['job', 'new', '--area', 'development', 'Beta job'])).id;
+  alpha.git('pull', '-q'); beta.git('pull', '-q');
+  ok(alpha.run(['start', a])); ok(beta.run(['start', b]));
+  alpha.git('pull', '-q');
+  const file = id => alpha.git('ls-files', `*${id}-*.md`);
+  return { w, owner, alpha, beta, a, b, file, base: head(alpha) };
+}
+const found = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return (r.json?.problems || []).map(p => `${p.subject}: ${p.problem}`); };
+
+test('hook-skipping commits are caught: a stolen claim, work with no job, a forged solos commit', () => {
+  const { w, alpha, a, b, file, base } = twoHolders();
+  edit(alpha, file(b), s => s.replace('priority: 2', 'priority: 1'));
+  commit(alpha, `Checkpoint ${b}: forged\n\nJob: ${b}\nEvent: checkpoint\nExecutor: alpha@m1\nVia: solos`);
+  edit(alpha, file(b), s => s.replace('claimed_by: beta@m2', 'claimed_by: alpha@m1'));
+  commit(alpha, `Take the other job\n\nJob: ${a}`);
+  edit(alpha, 'stray.txt', () => 'x\n'); alpha.git('add', 'stray.txt');
+  commit(alpha, 'Stray work');
+  edit(alpha, 'notes.md', () => 'y\n'); alpha.git('add', 'notes.md');
+  commit(alpha, `Checkpoint ${a}: forged with other files\n\nJob: ${a}\nExecutor: alpha@m1\nVia: solos`);
+
+  const p = found(alpha, base);
+  assert.match(p[0], new RegExp(`^Checkpoint ${b}: forged: changes .*${b}.*, which beta@m2 holds, as alpha@m1, who neither holds it nor its parent`));
+  assert.match(p[1], new RegExp(`^Take the other job: changes the frontmatter of .*${b}.* by hand`));
+  assert.match(p[2], /^Stray work: is a hand commit by alpha@m1 with no Job: trailer/);
+  assert.match(p[3], /forged with other files: says Via: solos but changes notes\.md, which solos never commits/);
+  assert.equal(p.length, 4, p.join('\n'));
+  w.cleanup();
+});
+
+test('ordinary work through solos passes: notes, handoffs, done, a new job', () => {
+  const { w, alpha, beta, a, b, base } = twoHolders();
+  ok(alpha.run(['note', b, 'Saw something in your job']));
+  ok(alpha.run(['checkpoint', a, 'Progress']));
+  ok(alpha.run(['handoff', a, '--to', 'beta@m2', 'Over to you']));
+  ok(beta.run(['start', a]));
+  ok(beta.run(['checkpoint', a, 'Picked it up']));
+  ok(beta.run(['checkpoint', b, 'Wrapped up']));
+  ok(beta.run(['job', 'done', b, 'Finished']));
+  ok(alpha.run(['job', 'new', '--area', 'development', 'Another']));
+  alpha.git('pull', '-q');
+  assert.deepEqual(found(alpha, base), []);
+  w.cleanup();
+});
+
+test('an orchestrator answering and returning its child job passes', () => {
+  const { w, alpha, beta, a, base } = twoHolders();
+  const child = ok(alpha.run(['job', 'new', '--area', 'development', '--parent', a, 'Child work'])).id;
+  beta.git('pull', '-q');
+  ok(beta.run(['start', child]));
+  ok(beta.run(['ask', child, 'Which way?']));
+  ok(alpha.run(['job', 'answer', child, 'Left']));
+  ok(beta.run(['resume', child]));
+  ok(beta.run(['checkpoint', child, 'Went left']));
+  alpha.git('pull', '-q');
+  assert.deepEqual(found(alpha, base), []);
   w.cleanup();
 });

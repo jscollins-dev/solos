@@ -197,12 +197,16 @@ No commit in a space carries a `Co-Authored-By` line for an AI agent: the author
 
 Every commit in a space is signed with the committer's own SSH key (`solos setup --signing-key <key>` turns signing on for each checkout). The space's `allowed_signers` file lists one line per executor, `<executor> namespaces="git" <public key>`, and only the owner changes it.
 
-`solos check --commits <from>..<to>` checks a range of commits; the space's CI runs it on every push (`templates/space-ci.yml`). Each commit must:
+`solos check --commits <from>..<to>` checks a range of commits after the fact; the space's CI runs it on every push (`templates/space-ci.yml`), so it catches what got past the hooks (`git commit --no-verify`). Each commit must:
 
 1. have a good signature from a key in `allowed_signers`, as that file stood before the range plus changes the owner signed inside it, so a push cannot authorise a key it adds itself;
 2. be signed by the executor its `Executor:` trailer names, if it has one;
-3. if it is a hand commit on a job (`Job:` trailer, no `Via: solos`), be signed by the owner or the job's claim holder at that commit;
-4. if it changes `allowed_signers`, `executors.json` or `space.json`, be signed by the owner.
+3. if it is a hand commit (no `Via: solos`), name a job in a `Job:` trailer and be signed by that job's claim holder (merge commits are exempt);
+4. if it changes `allowed_signers`, `executors.json` or `space.json`, be signed by the owner;
+5. if it is a hand commit, not add, delete or move job files, change their frontmatter, or change `.solos/next-id`;
+6. if it says `Via: solos`, touch only job files and `.solos/next-id`, and change a job's frontmatter only when its signer held that job, holds the job's parent, or is claiming a job nobody held.
+
+The owner is exempt from 3, 5 and 6. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
 
 A failing check fails the CI run, and GitHub notifies the owner.
 

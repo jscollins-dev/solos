@@ -1,20 +1,28 @@
-// Commit signatures against a space's allowed_signers (CI runs this on every push: `solos check --commits <range>`).
+// Commits against a space's rules, after the fact (CI runs this on every push: `solos check --commits <range>`).
+// The commit hooks enforce the same rules before a commit; this catches what got past them (`--no-verify`).
 //
 // Commits are verified with allowed_signers as it was before the range, changed only by commits in the range that
 // the owner signed: a push cannot authorise itself by adding a key, and a key the owner adds counts from the next
-// commit. Rules per commit:
+// commit. Rules per commit; the owner is exempt from 3 to 6:
 //   1. signed, with a good signature by a principal in allowed_signers;
 //   2. an Executor: trailer, if any, names that same principal;
-//   3. a hand commit (Job: trailer, no Via: solos) is signed by the owner or by the job's claim holder at that commit;
-//   4. allowed_signers, executors.json and space.json change only in commits signed by the owner.
+//   3. a hand commit (no Via: solos) names a job in a Job: trailer, and its signer holds the claim on that job;
+//      merge commits are exempt;
+//   4. allowed_signers, executors.json and space.json change only in commits signed by the owner;
+//   5. a hand commit does not add, delete or move job files, change their frontmatter, or change .solos/next-id;
+//   6. a commit made through solos (Via: solos) touches only job files and .solos/next-id, and changes a job's
+//      frontmatter only if its signer held that job, holds its parent, or is claiming a job nobody held.
+// Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from './git.mjs';
 import { parseTrailers } from './events.mjs';
 import { parse } from './frontmatter.mjs';
+import { isJobPath } from './guard.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
+const NEXT_ID = '.solos/next-id';
 
 export function checkCommits(space, range) {
   const root = space.root;
@@ -23,13 +31,17 @@ export function checkCommits(space, range) {
   const problems = [];
   const first = shas[0] && git(root, ['rev-parse', '--verify', '--quiet', `${shas[0]}^`], { allowFail: true });
   let trusted = (first && git(root, ['show', `${first}:allowed_signers`], { allowFail: true })) || '';
+  const show = spec => git(root, ['show', spec], { allowFail: true });
+  const front = spec => { const t = show(spec); return t === null ? null : parse(t).data; };
+  const holderOf = data => (data?.claimed_by && data.claimed_by !== 'none' ? data.claimed_by : null);
   try {
     for (const sha of shas) {
       const short = sha.slice(0, 8);
       const subject = git(root, ['log', '-1', '--format=%s', sha]);
       const add = msg => problems.push({ commit: short, subject, problem: msg });
 
-      const parent = git(root, ['rev-parse', '--verify', '--quiet', `${sha}^`], { allowFail: true });
+      const parents = git(root, ['log', '-1', '--format=%P', sha]).split(' ').filter(Boolean);
+      const parent = parents[0] || null;
       const signers = path.join(tmp, `${short}.signers`);
       fs.writeFileSync(signers, trusted);
 
@@ -42,16 +54,63 @@ export function checkCommits(space, range) {
 
       const t = parseTrailers(git(root, ['log', '-1', '--format=%B', sha]));
       if (t.executor && t.executor !== principal) add(`says Executor: ${t.executor} but is signed by ${principal}`);
+      const owner = space.isOwner(principal);
+      const viaSolos = t.via === 'solos';
+      const merge = parents.length > 1;
 
-      if (t.job && t.job !== 'none' && t.via !== 'solos' && !space.isOwner(principal)) {
-        const holder = claimHolder(root, sha, space.prefix, t.job);
-        if (holder !== principal) add(`is a hand commit on ${t.job} by ${principal}, but ${holder ? `${holder} holds the claim` : 'nobody holds the claim'}`);
+      // Rule 3: hand commits belong to a job their signer holds.
+      if (!owner && !viaSolos && !merge) {
+        if (!t.job || t.job === 'none') add(`is a hand commit by ${principal} with no Job: trailer`);
+        else {
+          const holder = claimHolder(root, sha, space.prefix, t.job);
+          if (holder !== principal) add(`is a hand commit on ${t.job} by ${principal}, but ${holder ? `${holder} holds the claim` : 'nobody holds the claim'}`);
+        }
       }
 
-      const changed = git(root, ['diff-tree', '--no-commit-id', '--name-only', '-r', ...(parent ? [] : ['--root']), sha]).split('\n');
-      const touched = OWNER_FILES.filter(f => changed.includes(f));
-      if (touched.length && !space.isOwner(principal)) add(`changes ${touched.join(', ')}, which only ${space.owner} may change (signed by ${principal})`);
-      else if (touched.includes('allowed_signers')) trusted = git(root, ['show', `${sha}:allowed_signers`], { allowFail: true }) || '';
+      // What changed, with moves: [{ st, from, to }].
+      const changes = [];
+      const parts = git(root, ['diff-tree', '--no-commit-id', '-r', '-M', '--name-status', '-z', ...(parent ? [] : ['--root']), sha]).split('\0').filter(Boolean);
+      for (let i = 0; i < parts.length;) {
+        const st = parts[i++][0];
+        if (st === 'R' || st === 'C') changes.push({ st, from: parts[i++], to: parts[i++] });
+        else { const p = parts[i++]; changes.push({ st, from: p, to: p }); }
+      }
+      const paths = changes.flatMap(c => [c.from, c.to]);
+
+      // Rule 4.
+      const touched = OWNER_FILES.filter(f => paths.includes(f));
+      if (touched.length && !owner) add(`changes ${touched.join(', ')}, which only ${space.owner} may change (signed by ${principal})`);
+      else if (touched.includes('allowed_signers')) trusted = show(`${sha}:allowed_signers`) || '';
+      if (owner || merge) continue;
+
+      for (const c of changes) {
+        const isJob = isJobPath(space, c.from) || isJobPath(space, c.to);
+        if (!isJob && c.to !== NEXT_ID) {
+          if (viaSolos) add(`says Via: solos but changes ${c.to}, which solos never commits`);
+          continue;
+        }
+        if (c.to === NEXT_ID) { if (!viaSolos) add(`changes ${NEXT_ID} by hand; \`solos job new\` allocates ids`); continue; }
+
+        const before = c.st === 'A' ? null : front(`${parent}:${c.from}`);
+        const after = c.st === 'D' ? null : front(`${sha}:${c.to}`);
+        const same = before && after && JSON.stringify(before) === JSON.stringify(after);
+        // Rule 5: hand commits only edit job bodies.
+        if (!viaSolos) {
+          if (c.st === 'A' || c.st === 'C') add(`adds job file ${c.to} by hand; \`solos job new\` creates jobs`);
+          else if (c.st === 'D') add(`deletes job file ${c.from} by hand`);
+          else if (c.st === 'R') add(`moves job file ${c.from} by hand`);
+          else if (!same) add(`changes the frontmatter of ${c.to} by hand`);
+          continue;
+        }
+        // Rule 6: through solos, frontmatter changes need a reason the signer may make them.
+        if (same) continue;
+        const was = holderOf(before);
+        const parentId = (after || before)?.parent;
+        const supervisor = parentId && parentId !== 'none' ? claimHolder(root, sha, space.prefix, parentId) : null;
+        const claimingFree = !was && (!after || [principal, null].includes(holderOf(after)));
+        if (!(was === principal || supervisor === principal || claimingFree))
+          add(`changes ${c.to}${was ? `, which ${was} holds,` : ''} as ${principal}, who neither holds it nor its parent`);
+      }
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -61,9 +120,10 @@ export function checkCommits(space, range) {
 
 // claimed_by of the job file for `id` in the tree at `sha`, or null.
 function claimHolder(root, sha, prefix, id) {
+  if (!id.startsWith(prefix)) return null;
   const file = git(root, ['ls-tree', '-r', '--name-only', sha]).split('\n')
     .find(f => f.split('/').includes('jobs') && new RegExp(`^${id}(-[^/]*)?\\.md$`).test(path.basename(f)));
-  if (!file || !id.startsWith(prefix)) return null;
+  if (!file) return null;
   const by = parse(git(root, ['show', `${sha}:${file}`])).data.claimed_by;
   return by && by !== 'none' ? by : null;
 }
