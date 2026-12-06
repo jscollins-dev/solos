@@ -178,3 +178,33 @@ test('job done and end refuse while the agent has uncommitted work', () => {
   assert.match(a.git('log', 'origin/main', '--format=%s', '-3'), /Add the page/, 'the work commit was pushed with the status change');
   w.cleanup();
 });
+
+test('a worker job reports to the orchestrator holding its parent; inbox and For: show who acts', () => {
+  const w = world(); const o = w.machine('owner'); const a = w.machine('alpha@m1'); const b = w.machine('beta@m2'); const g = w.machine('gamma@m3');
+  const ok = r => { assert.equal(r.code, 0, r.stdout + (r.stderr || '')); return r.json; };
+  const parent = ok(o.run(['job', 'new', '--area', 'development', 'Big job'])).id;
+  ok(a.run(['start', parent]));
+  const child = ok(a.run(['job', 'new', '--area', 'development', '--parent', parent, '--review', 'Worker part'])).id;
+  ok(b.run(['start', child]));
+  const q = ok(b.run(['ask', child, 'Blue or green?']));
+  assert.equal(q.waiting_on, 'alpha@m1');
+  assert.match(b.git('log', '-1', '--format=%B'), /^For: alpha@m1$/m);
+  const inbox = ok(a.run(['inbox']));
+  assert.deepEqual(inbox.items.map(i => [i.kind, i.id]), [['question', child]]);
+  assert.deepEqual(ok(o.run(['inbox'])).items, [], 'the owner is not asked; the orchestrator is');
+  assert.equal(g.run(['job', 'answer', child, 'Red']).code, 1, 'an unrelated executor cannot answer');
+  ok(a.run(['job', 'answer', child, 'Green', '--no-start']));
+  b.git('fetch', '-q');
+  assert.match(b.git('log', 'origin/main', '-1', '--format=%B'), /^For: beta@m2$/m);
+  assert.deepEqual(ok(b.run(['inbox'])).items.map(i => i.kind), ['start']);
+  ok(b.run(['resume', child])); ok(b.run(['checkpoint', child, 'Painted green'])); ok(b.run(['job', 'done', child, 'Green done']));
+  assert.deepEqual(ok(a.run(['inbox'])).items.map(i => [i.kind, i.id]), [['review', child]]);
+  ok(a.run(['job', 'approve', child]));
+  const done = o.run(['job', 'show', child]);
+  assert.match(fs.readFileSync(path.join(o.space, done.json.path), 'utf8'), /alpha@m1 \(answer\): Green[\s\S]*alpha@m1 \(approved\)/, 'the orchestrator\'s decisions stay in the job history');
+  // Without an orchestrator, questions still go to the owner.
+  const solo = ok(b.run(['job', 'new', '--area', 'development', 'Solo', '--start'])).id;
+  assert.equal(ok(b.run(['ask', solo, 'Owner?'])).waiting_on, 'owner');
+  assert.deepEqual(ok(o.run(['inbox'])).items.map(i => i.id), [solo]);
+  w.cleanup();
+});

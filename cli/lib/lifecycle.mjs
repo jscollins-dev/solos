@@ -44,7 +44,7 @@ export function moveJob(job, newBase) {
 }
 
 // Runs one change to one job through transact(). apply(job) checks preconditions, changes the job
-// and returns { files, event, text }. The Session trailer is the claim session when the holder acts.
+// and returns { files, event, text, for } (for: who acts next, if anyone). The Session trailer is the claim session when the holder acts.
 export async function changeJob(ctx, idArg, { needsPush = true, apply }) {
   const space = ctx.space; const exec = ctx.executor;
   const { pushed, result } = await transact(space, {
@@ -52,8 +52,8 @@ export async function changeJob(ctx, idArg, { needsPush = true, apply }) {
     attempt: () => {
       const job = findJob(space, idArg);
       const session = job.heldBy(exec) ? job.data.claim_session : 'none';
-      const { files, event, text } = apply(job);
-      return { job, event, files, message: message(event, { id: job.id, area: job.data.area, space: space.name, executor: exec, session }, text) };
+      const { files, event, text, for: forWho } = apply(job);
+      return { job, event, files, message: message(event, { id: job.id, area: job.data.area, space: space.name, executor: exec, session, for: forWho }, text) };
     },
   });
   return { job: result.job, event: result.event, pushed };

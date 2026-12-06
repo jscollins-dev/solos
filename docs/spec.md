@@ -185,6 +185,10 @@ Via: solos
 
 Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
 
+Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
+
+Routing. A child job reports to whoever holds its parent, when that is not the owner (an orchestrator): its questions go there (`waiting_on`), and so does its review (`review` is set to the reviewer at `job done`). That holder may `job answer`, `job approve` and `job return` it; the owner always may too. Their answers, returns and approvals are written into the job's checkpoints with their name, so the owner sees them at review. Without such a parent, everything goes to the owner.
+
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
 
 No commit in a space carries a `Co-Authored-By` line for an AI agent: the author and the `Executor` trailer already say who did the work. The commit-msg hook refuses one, for every executor including the owner.

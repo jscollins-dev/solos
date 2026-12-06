@@ -24,7 +24,7 @@ export async function run(ctx) {
       space.assertCanClaim(to, d.area);
       const session = d.claim_session;
       job.append(exec, `handoff to ${to}`, text).claim(to, 'handoff', nowIso()).touch();
-      return { files: [job.save()], message: message('handoff', { id, area: d.area, space: space.name, executor: exec, session }, `to ${to}: ${text}`) };
+      return { files: [job.save()], message: message('handoff', { id, area: d.area, space: space.name, executor: exec, session, for: to }, `to ${to}: ${text}`) };
     },
   });
   removeClaim(space.name, id);

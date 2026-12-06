@@ -55,7 +55,7 @@ export async function run(ctx) {
       const using = model || (d.model && d.model !== 'none' ? d.model : entry.model);
       const text = `for ${by}${using ? ` (${using})` : ''}`;
       job.append(me, 'reserved', text).claim(by, 'handoff', nowIso()).touch();
-      return { job, files: [job.save()], message: message('reserved', { id: d.id, area: d.area, space: space.name, executor: me }, text) };
+      return { job, files: [job.save()], message: message('reserved', { id: d.id, area: d.area, space: space.name, executor: me, for: by }, text) };
     },
   });
   if (again && model && pre.model !== model)

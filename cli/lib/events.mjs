@@ -4,16 +4,17 @@ const TITLES = { created: 'Create', claimed: 'Start', checkpoint: 'Checkpoint', 
   approved: 'Approve', returned: 'Return', dropped: 'Drop', reopened: 'Reopen', frozen: 'Freeze', unfrozen: 'Unfreeze',
   space: 'Create space', prefix: 'Change job prefix', spaces: '' };
 
-export function message(event, { id, area, space, executor, session = 'none' }, text = '') {
+// for: who has to act next (an executor, or the owner's name), so agents polling git can find what is theirs.
+export function message(event, { id, area, space, executor, session = 'none', for: forWho = null }, text = '') {
   const head = id === 'none' ? (TITLES[event] ?? event) : `${TITLES[event] || event} ${id}`;
   const subject = `${head}${text ? (id === 'none' ? ' ' : ': ') + text.replace(/\s+/g, ' ').slice(0, 72) : ''}`.trim();
-  return `${subject}\n\nJob: ${id}\nEvent: ${event}\nArea: ${area}\nSpace: ${space}\nExecutor: ${executor}\nSession: ${session}\nVia: solos\n`;
+  return `${subject}\n\nJob: ${id}\nEvent: ${event}\nArea: ${area}\nSpace: ${space}\nExecutor: ${executor}\nSession: ${session}\n${forWho ? `For: ${forWho}\n` : ''}Via: solos\n`;
 }
 
 export function parseTrailers(msg) {
   const t = {};
   for (const line of msg.split('\n')) {
-    const m = line.match(/^(Job|Event|Area|Space|Executor|Session|Via): (.+)$/);
+    const m = line.match(/^(Job|Event|Area|Space|Executor|Session|For|Via): (.+)$/);
     if (m) t[m[1].toLowerCase()] = m[2].trim();
   }
   return t;

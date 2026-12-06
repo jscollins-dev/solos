@@ -5,6 +5,7 @@ import { removeClaim } from '../lib/claims.mjs';
 import { changeJob, assertHolderOrOwner, hasCheckpointSinceClaim } from '../lib/lifecycle.mjs';
 import { assertCommitted } from '../lib/session.mjs';
 import { normalizeId } from '../lib/jobs.mjs';
+import { supervisor } from '../lib/route.mjs';
 
 export const meta = { name: 'job done', summary: 'Finishes a job (or submits it for review when review is set).', usage: 'solos job done <id> "<outcome>"' };
 
@@ -27,7 +28,7 @@ export async function run(ctx) {
       const to = d.review !== 'none' && !owner ? 'review' : 'done';
       assertTransition(d.status, to);
       job.set('status', to).append(exec, 'done', outcome).touch();
-      if (to === 'review') return { files: [job.save()], event: 'review', text: outcome };
+      if (to === 'review') { const who = supervisor(space, job); job.set('review', who); return { files: [job.save()], event: 'review', text: outcome, for: who }; }
       job.release();
       return { files: job.relocate(), event: 'done', text: outcome };
     },
@@ -36,8 +37,8 @@ export async function run(ctx) {
   if (event === 'done') removeClaim(space.name, d.id);
   out.set('id', d.id).set('status', d.status).set('path', job.rel).set('pushed', pushed);
   if (event === 'review') {
-    out.line(`Submitted ${space.name}/${d.id} for review by ${space.owner}. You still hold it.`);
-    out.next(`stop here: ${space.owner} approves it, or returns it and solos starts you again with what to fix`);
+    out.line(`Submitted ${space.name}/${d.id} for review by ${d.review}. You still hold it.`);
+    out.next(`stop here: ${d.review} approves it, or returns it and solos starts you again with what to fix`);
   } else {
     out.line(`Done: ${space.name}/${d.id}: ${d.title}`).line(`File: ${job.rel}`);
     out.next('solos jobs --open');
