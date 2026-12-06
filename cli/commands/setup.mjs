@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { loadSpaces } from '../lib/config.mjs';
 import { git } from '../lib/git.mjs';
+import { loadPublic } from '../lib/leaks.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
 
 export const meta = {
@@ -71,7 +72,17 @@ export async function run(ctx) {
   done.push(`hooks installed in ${repos.length} repo(s)`);
   if (key) done.push('commits will be signed with ' + key);
 
-  out.set('config', config).set('executor', exec).set('repos', repos).set('done', done);
+  // 4. Local checkouts of public repos (config public.json) get the hooks, so the pre-push leak check runs there.
+  const publicRepos = [];
+  for (const p of loadPublic(config).repos) {
+    if (!p.path) continue;
+    if (!fs.existsSync(p.path) || git(p.path, ['rev-parse', '--show-toplevel'], { allowFail: true }) === null) { out.line(`! public repo ${p.url}: no git checkout at ${p.path}`); continue; }
+    git(p.path, ['config', 'core.hooksPath', hooks]);
+    publicRepos.push(p.path);
+  }
+  if (publicRepos.length) done.push(`leak check installed in ${publicRepos.length} public repo checkout(s)`);
+
+  out.set('config', config).set('executor', exec).set('repos', repos).set('public_repos', publicRepos).set('done', done);
   for (const d of done) out.line('- ' + d);
   const steps = ['solos doctor'];
   if (key) {
