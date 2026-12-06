@@ -7,11 +7,12 @@ import { nextIdNumber, jobDir, slugify, newJobText, findJob } from '../lib/jobs.
 import { today, nowIso } from '../lib/config.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
 import { newSession, writeClaim } from '../lib/claims.mjs';
+import { assertModelChoice } from '../lib/models.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--next "..."] [--start]',
-  booleans: ['start', 'review'],
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--model m [--expensive]] [--next "..."] [--start]',
+  booleans: ['start', 'review', 'expensive'],
 };
 
 export async function run(ctx) {
@@ -24,6 +25,8 @@ export async function run(ctx) {
   if (!title) usage('A job needs a title.', meta.usage);
   if (!f.area) usage('A job needs an area.', `solos job new ${space.name}/<area> "<title>", with an area of: ${space.areas.join(', ')}`);
   space.assertArea(f.area);
+  const model = typeof f.model === 'string' ? f.model : 'none';
+  assertModelChoice(space, exec, model, f);
   const priority = String(f.priority || 2);
   if (!['1', '2', '3'].includes(priority)) usage('Priority is 1, 2 or 3.');
   if (f.start) space.assertCanClaim(exec, f.area);
@@ -43,7 +46,7 @@ export async function run(ctx) {
       if (fs.existsSync(file)) refuse(`${path.relative(space.root, file)} already exists.`, 'Run `solos check`.', 5);
       const fields = {
         id, title, status: f.start ? 'in-progress' : 'open', area: f.area, pipeline: f.pipeline || 'none',
-        project: f.project || 'none', client: f.client || 'none', parent, priority, review: f.review ? space.owner : 'none',
+        project: f.project || 'none', client: f.client || 'none', parent, priority, review: f.review ? space.owner : 'none', model,
         updated: today(), next: f.next || 'none', waiting_on: 'none',
         claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
       };

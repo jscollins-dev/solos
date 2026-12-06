@@ -3,19 +3,99 @@
   "title": "SOLOS executors.json",
   "description": "Who may claim what in a space (docs/spec.md, \"executors.json\"). An executor not listed may not claim; the owner always may.",
   "type": "object",
-  "required": ["executors"],
+  "required": [
+    "executors"
+  ],
   "properties": {
     "executors": {
       "type": "object",
-      "propertyNames": { "pattern": "^[^@\\s]+@[^@\\s]+$" },
+      "propertyNames": {
+        "pattern": "^[^@\\s]+@[^@\\s]+$"
+      },
       "additionalProperties": {
         "type": "object",
-        "required": ["areas", "tier", "ship", "max_workers"],
+        "required": [
+          "areas",
+          "tier",
+          "ship",
+          "max_workers"
+        ],
         "properties": {
-          "areas": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Areas from space.json, or \"*\" for all." },
-          "tier": { "type": "string", "minLength": 1, "description": "For example read or build." },
-          "ship": { "type": "boolean" },
-          "max_workers": { "type": "integer", "minimum": 1 }
+          "areas": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Areas from space.json, or \"*\" for all."
+          },
+          "tier": {
+            "type": "string",
+            "minLength": 1,
+            "description": "For example read or build."
+          },
+          "ship": {
+            "type": "boolean"
+          },
+          "max_workers": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "user": {
+            "type": "string",
+            "description": "The account the executor runs as."
+          },
+          "host": {
+            "type": "string",
+            "description": "How the owner's machine reaches the executor's machine: a Rex host label."
+          },
+          "interactive": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Launch command; {prompt}, {id}, {space} and {model} are filled in."
+          },
+          "headless": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Launch command for unattended runs."
+          },
+          "model": {
+            "type": "string",
+            "description": "Default model name, from models. Never an expensive one."
+          },
+          "models": {
+            "type": "object",
+            "description": "Short names the executor accepts, mapped to a model id or to { id, expensive, max_jobs }.",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "expensive": {
+                      "type": "boolean"
+                    },
+                    "max_jobs": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
         }
       }
     }

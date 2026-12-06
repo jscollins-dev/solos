@@ -3,14 +3,15 @@ import { jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
 import { oneLine } from '../lib/frontmatter.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob, setSection, moveJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
+import { assertModelChoice } from '../lib/models.mjs';
 
 export const meta = {
   name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review.',
-  usage: 'solos job edit <id> [--title t] [--next n] [--goal g] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review]',
-  booleans: ['review', 'no-review'],
+  usage: 'solos job edit <id> [--title t] [--next n] [--goal g] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review] [--model m|none [--expensive]]',
+  booleans: ['review', 'no-review', 'expensive'],
 };
 
-const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review'];
+const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review', 'model'];
 
 function checkStatus(id, from, to) {
   if (to === 'done') refuse(`job edit does not finish jobs.`, `solos job done ${id} "<outcome>"`);
@@ -57,6 +58,7 @@ export async function run(ctx) {
       if ('priority' in f) { job.set('priority', String(f.priority)); changed.push('priority'); }
       if (f.review) { job.set('review', space.owner); changed.push('review'); }
       if (f['no-review']) { job.set('review', 'none'); changed.push('review'); }
+      if ('model' in f) { assertModelChoice(space, exec, String(f.model), f); job.set('model', String(f.model)); changed.push('model'); }
       if ('goal' in f) { job.body = setSection(job.body, 'Goal', String(f.goal)); changed.push('goal'); }
       if ('project' in f) { job.set('project', f.project); changed.push('project'); }
       if ('client' in f) { job.set('client', f.client); changed.push('client'); }

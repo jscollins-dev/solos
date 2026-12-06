@@ -1,7 +1,7 @@
 // solos check [--all]: validate the space files and every job, print every problem. --all adds stale claims.
 import fs from 'node:fs';
 import path from 'node:path';
-import { parse, JOB_FIELDS } from '../lib/frontmatter.mjs';
+import { parse, JOB_FIELDS, OPTIONAL_FIELDS } from '../lib/frontmatter.mjs';
 import { listJobFiles, STATUSES, CLAIMABLE } from '../lib/jobs.mjs';
 import { today } from '../lib/config.mjs';
 import { refuse, SolosError } from '../lib/errors.mjs';
@@ -48,11 +48,12 @@ function checkExecutors(space, add) {
 function checkJob(space, file, d, order, body, all, add) {
   const rel = path.relative(space.root, file);
   const p = msg => add(rel, msg);
-  const missing = JOB_FIELDS.filter(k => !(k in d));
+  const missing = JOB_FIELDS.filter(k => !(k in d) && !OPTIONAL_FIELDS.includes(k));
   const extra = order.filter(k => !JOB_FIELDS.includes(k));
   if (missing.length) p(`missing fields: ${missing.join(', ')}`);
   if (extra.length) p(`unknown fields: ${extra.join(', ')}`);
-  if (!missing.length && !extra.length && order.join() !== JOB_FIELDS.join()) p(`fields out of order; the order is ${JOB_FIELDS.join(', ')}`);
+  const want = JOB_FIELDS.filter(k => k in d);
+  if (!missing.length && !extra.length && order.join() !== want.join()) p(`fields out of order; the order is ${JOB_FIELDS.join(', ')}`);
 
   if ('status' in d && !STATUSES.includes(d.status)) p(`status "${d.status}" is not one of ${STATUSES.join(', ')}`);
   if ('priority' in d && !['1', '2', '3'].includes(d.priority)) p(`priority "${d.priority}" is not 1, 2 or 3`);
@@ -64,7 +65,9 @@ function checkJob(space, file, d, order, body, all, add) {
   const claim = ['claimed_by', 'claimed_at', 'claim_session'].map(k => d[k] ?? 'none');
   const claimed = claim.some(v => v !== 'none');
   if (claimed && claim.includes('none')) p('claimed_by, claimed_at and claim_session must be all none or all set');
-  if (claimed && d.status && !CLAIMABLE.includes(d.status)) p(`a ${d.status} job cannot be claimed`);
+  // An open job may be reserved (claim_session handoff, by solos job work); a real claim needs a working status.
+  const reservedOpen = d.status === 'open' && d.claim_session === 'handoff';
+  if (claimed && d.status && !CLAIMABLE.includes(d.status) && !reservedOpen) p(`a ${d.status} job cannot be claimed`);
 
   const base = path.basename(file);
   if (!d.id) return;

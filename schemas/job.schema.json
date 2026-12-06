@@ -16,6 +16,7 @@
     "parent": { "type": "string", "pattern": "^(none|[A-Z]+\\d+)$" },
     "priority": { "enum": ["1", "2", "3"] },
     "review": { "type": "string", "description": "none, or the owner." },
+    "model": { "type": "string", "description": "Optional. none (the executor's default) or a model name from executors.json." },
     "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
     "next": { "type": "string" },
     "waiting_on": { "type": "string" },
@@ -37,9 +38,13 @@
       ]
     },
     {
-      "description": "Only in-progress, waiting, blocked and review jobs may be claimed.",
-      "if": { "properties": { "status": { "enum": ["open", "done", "dropped"] } } },
+      "description": "Only in-progress, waiting, blocked and review jobs may be claimed; an open job may only be reserved (claim_session handoff).",
+      "if": { "properties": { "status": { "enum": ["done", "dropped"] } } },
       "then": { "properties": { "claimed_by": { "const": "none" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "open" } } },
+      "then": { "anyOf": [ { "properties": { "claimed_by": { "const": "none" } } }, { "properties": { "claim_session": { "const": "handoff" } } } ] }
     }
   ]
 }

@@ -10,11 +10,13 @@ import { checkFreeze } from '../lib/freeze.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { refresh } from '../lib/session.mjs';
 import { startExecutor, hasLaunch } from '../lib/launch.mjs';
+import { assertModelChoice, launchModel } from '../lib/models.mjs';
+import { changeJob } from '../lib/lifecycle.mjs';
 
 export const meta = {
-  name: 'job work', booleans: ['headless', 'no-rex'],
+  name: 'job work', booleans: ['headless', 'no-rex', 'expensive'],
   summary: 'Owner: reserves a job for an executor and starts it there, in a Rex tab when Rex is available.',
-  usage: 'solos job work <id> [--by <executor>] [--headless] [--no-rex]',
+  usage: 'solos job work <id> [--by <executor>] [--model m [--expensive]] [--headless] [--no-rex]',
 };
 
 export async function run(ctx) {
@@ -31,6 +33,11 @@ export async function run(ctx) {
   space.assertCanClaim(by, area);
   checkFreeze(by);
   const mode = args.flags.headless ? 'headless' : 'interactive';
+  const model = typeof args.flags.model === 'string' ? args.flags.model : null; // kept on the job, so later starts use it too
+  if (model) assertModelChoice(space, me, model, args.flags);
+
+  // Check the model before reserving, so a refusal (an expensive model already in use) leaves the job as it was.
+  if (entry.model || model) { const view = findJob(space, idArg); if (model) view.data.model = model; launchModel(space, by, entry, view); }
 
   // Reserve: an open, unclaimed job becomes claimed_by <by> with claim_session "handoff".
   const pre = findJob(space, idArg).data;
@@ -44,10 +51,15 @@ export async function run(ctx) {
       const max = Number(entry.max_workers ?? 1);
       const busy = listJobs(space).filter(j => j.data.claimed_by === by && OPEN_STATUSES.includes(j.data.status)).length;
       if (busy >= max) refuse(`${by} already has ${busy} job(s), its max_workers is ${max}.`, `solos who; wait for one to end, or raise max_workers in executors.json.`);
-      job.append(me, 'reserved', `for ${by}`).claim(by, 'handoff', nowIso()).touch();
-      return { job, files: [job.save()], message: message('reserved', { id: d.id, area: d.area, space: space.name, executor: me }, `for ${by}`) };
+      if (model) job.set('model', model);
+      const using = model || (d.model && d.model !== 'none' ? d.model : entry.model);
+      const text = `for ${by}${using ? ` (${using})` : ''}`;
+      job.append(me, 'reserved', text).claim(by, 'handoff', nowIso()).touch();
+      return { job, files: [job.save()], message: message('reserved', { id: d.id, area: d.area, space: space.name, executor: me }, text) };
     },
   });
+  if (again && model && pre.model !== model)
+    await changeJob(ctx, idArg, { apply: j => { j.set('model', model).touch(); return { files: [j.save()], event: 'edited', text: `model ${model}` }; } });
   const job = result.job; const id = job.id;
   out.set('id', id).set('by', by).set('pushed', pushed);
   out.line(`${space.name}/${id} is reserved for ${by}.`);

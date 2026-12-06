@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { refuse } from './errors.mjs';
+import { findJob } from './jobs.mjs';
+import { launchModel, usesModel } from './models.mjs';
 
 const machineOf = e => e.split('@')[1] || '';
 // Runs the agent in the executor's checkout: ~ in the path means the executor's home, not the launcher's.
@@ -24,13 +26,17 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
     return false;
   }
   if (!Array.isArray(entry[mode]) || !entry[mode].length) mode = mode === 'interactive' ? 'headless' : 'interactive';
+  const model = launchModel(space, by, entry, findJob(space, id));
+  if (model && !usesModel(entry)) refuse(`${by} cannot choose a model: its launch entry has no {model}.`, `Leave the job's model as none (solos job edit ${id} --model none), or add {model} to its launch entry.`);
+  if (!model && usesModel(entry)) refuse(`${by}'s launch entry needs a model and none is set.`, `Set "model" for ${by} in executors.json, or solos job edit ${id} --model <name>.`);
   const prompt = `You are working job ${space.name}/${id}. Run \`solos start ${id}\`, then \`solos context ${id}\`, and follow what they print.`;
-  const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name));
+  const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name).replaceAll('{model}', model?.id ?? ''));
   const remote = machineOf(by) !== machineOf(me);
   const asUser = entry.user && (remote || entry.user !== os.userInfo().username) ? entry.user : null;
   const cmd = [...(asUser ? ['sudo', '-u', asUser, '-H', '--'] : []), 'bash', '-lc', IN_DIR, 'solos-work', checkoutPath(ctx, space), ...agent];
   const host = remote ? (entry.host || machineOf(by)) : null;
-  out.set('mode', mode).set('command', cmd).set('host', host);
+  out.set('mode', mode).set('command', cmd).set('host', host).set('model', model?.name ?? null).set('expensive', !!model?.expensive);
+  if (model?.expensive) out.line(`Using ${model.name}, an expensive model.`);
 
   const rex = noRex ? null : rexBin();
   if (!rex) {
@@ -53,7 +59,7 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
       `The job stays reserved for ${by}. Retry with solos job work ${id}, or add --no-rex to get the command.`, 4);
   }
   out.set('launched', true);
-  out.line(`Started ${by} (${mode}) in Rex: session ${space.name}, tab ${id}${host ? `, on ${host}` : ''}.`);
+  out.line(`Started ${by} (${mode}${model ? `, ${model.name}` : ''}) in Rex: session ${space.name}, tab ${id}${host ? `, on ${host}` : ''}.`);
   out.next(`watch it in the Rex app: ${host ? `host ${host}, ` : ''}session ${space.name}, tab ${id}`, 'solos who', `solos job show ${id}`);
   return true;
 }

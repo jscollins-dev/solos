@@ -6,8 +6,9 @@ import { world } from './helpers.mjs';
 
 const EXECUTORS = {
   'owner@m0': { areas: ['*'], tier: 'build', ship: true, max_workers: 1 },
-  'alpha@box': { areas: ['*'], tier: 'build', ship: false, max_workers: 1, user: 'alpha', host: 'box-host',
-    interactive: ['claude-run', '{prompt}'], headless: ['claude-run', '-p', '{prompt}'] },
+  'alpha@box': { areas: ['*'], tier: 'build', ship: false, max_workers: 2, user: 'alpha', host: 'box-host',
+    model: 'opus', models: { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', fable: { id: 'claude-fable-5-2', expensive: true, max_jobs: 1 } },
+    interactive: ['claude-run', '--model', '{model}', '{prompt}'], headless: ['claude-run', '-p', '--model', '{model}', '{prompt}'] },
   'bot@cloud': { areas: ['marketing'], tier: 'build', ship: false, max_workers: 1 },
 };
 
@@ -37,9 +38,9 @@ test('job work reserves the job and opens a Rex tab on the executor host, as its
   assert.deepEqual(win.slice(0, 7), ['-S', 'box-host', 'window', 'new', '-s', 'test', id]);
   const cmd = win.slice(win.indexOf('--') + 1);
   assert.deepEqual(cmd.slice(0, 5), ['sudo', '-u', 'alpha', '-H', '--']);
-  assert.equal(cmd.at(-2), 'claude-run');
+  assert.deepEqual(cmd.slice(-4, -1), ['claude-run', '--model', 'claude-opus-5-5']);
   assert.match(cmd.at(-1), new RegExp(`You are working job test/${id}\\. Run \`solos start ${id}\``));
-  assert.match(o.git('log', '-1', '--format=%B'), new RegExp(`^Reserve ${id}: for alpha@box[\\s\\S]*Event: reserved`));
+  assert.match(o.git('log', '-1', '--format=%B'), new RegExp(`^Reserve ${id}: for alpha@box \\(opus\\)[\\s\\S]*Event: reserved`));
 
   // The agent accepts it with solos start: in-progress, a real session.
   const s = a.run(['start', id]);
@@ -60,8 +61,10 @@ test('job work refuses non-owners, busy executors and held jobs; --no-rex prints
   assert.equal(work([id, '--no-rex']).code, 0, 'running it again on a reserved job just starts it again');
 
   const id2 = o.run(['job', 'new', '--area', 'development', 'Second']).json.id;
-  const busy = work([id2]);
-  assert.equal(busy.code, 1); assert.match(busy.json.error, /max_workers is 1/);
+  assert.equal(work([id2, '--no-rex']).code, 0);
+  const id3 = o.run(['job', 'new', '--area', 'development', 'Third']).json.id;
+  const busy = work([id3]);
+  assert.equal(busy.code, 1); assert.match(busy.json.error, /max_workers is 2/);
   w.cleanup();
 });
 
@@ -95,5 +98,39 @@ test('ask stops the agent; job answer and job return start it again in a fresh t
   ok(a.run(['job', 'done', id, 'Report written']));
   const ret = o.run(['job', 'return', id, 'Shorter please'], { env });
   ok(ret); assert.equal(ret.json.launched, true);
+  w.cleanup();
+});
+
+test('models: the job model is used; fable needs the owner, --expensive, and one job at a time', () => {
+  const { w, o, a, rex, work } = setup();
+  const lastWindow = () => rex.calls().filter(c => c.includes('window') && c.includes('new')).at(-1);
+  const modelOf = c => c[c.indexOf('--model') + 1];
+  const env = { SOLOS_REX: rex.bin };
+
+  const s1 = o.run(['job', 'new', '--area', 'development', '--model', 'sonnet', 'Quick check']).json.id;
+  assert.equal(work([s1]).code, 0); assert.equal(modelOf(lastWindow()), 'claude-sonnet-5-5');
+  assert.equal(o.run(['job', 'drop', s1, 'Done testing']).code, 0);
+
+  assert.equal(o.run(['job', 'new', '--area', 'development', '--model', 'gpt', 'X']).code, 2);
+  let r = o.run(['job', 'new', '--area', 'development', '--model', 'fable', 'Big build']);
+  assert.equal(r.code, 1); assert.match(r.json.error, /expensive/); assert.match(r.json.fix, /--expensive/);
+  r = a.run(['job', 'new', '--area', 'development', '--model', 'fable', '--expensive', 'Sneaky']);
+  assert.equal(r.code, 1); assert.match(r.json.error, /Only owner/);
+  const f1 = o.run(['job', 'new', '--area', 'development', '--model', 'fable', '--expensive', 'Big build']).json.id;
+  r = o.run(['job', 'work', f1], { env });
+  assert.equal(r.code, 0, r.stdout); assert.equal(r.json.model, 'fable'); assert.equal(modelOf(lastWindow()), 'claude-fable-5-2');
+  assert.equal(o.run(['job', 'work', f1, '--no-rex']).json.expensive, true);
+
+  // A second fable job is refused while the first is active; one-off --model fable on job work needs --expensive too.
+  const f2 = o.run(['job', 'new', '--area', 'development', 'Another']).json.id;
+  r = o.run(['job', 'work', f2, '--model', 'fable'], { env });
+  assert.equal(r.code, 1); assert.match(r.json.fix, /--expensive/);
+  r = o.run(['job', 'edit', f2, '--model', 'fable', '--expensive']);
+  assert.equal(r.code, 0, r.stdout);
+  r = o.run(['job', 'work', f2, '--by', 'alpha@box'], { env });
+  assert.equal(r.code, 1); assert.match(r.json.error, /already in use on/);
+  assert.equal(o.run(['job', 'show', f2]).json.job.claimed_by, 'none', 'the refused job was not reserved');
+  const c = o.run(['check']);
+  assert.equal(c.code, 0, 'model is a valid job field: ' + c.stdout);
   w.cleanup();
 });

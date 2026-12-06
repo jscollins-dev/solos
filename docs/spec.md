@@ -71,7 +71,17 @@ An executor that runs in a terminal SOLOS can start also has a launch entry, use
 
 - `user`: the account it runs as. When it differs from the account starting it, the command runs through `sudo -u <user> -H`.
 - `host`: how the owner's machine reaches the executor's machine, as a Rex host label. Defaults to the part after `@`.
-- `interactive`, `headless`: the command, with `{prompt}`, `{id}` and `{space}` filled in. Never put a secret here.
+- `interactive`, `headless`: the command, with `{prompt}`, `{id}`, `{space}` and `{model}` filled in. Never put a secret here.
+- `model`, `models`: the default model and the short names the executor accepts, each a model id or `{ "id", "expensive", "max_jobs" }`.
+
+Models. A job's `model` field (optional; `none` means the executor's default) picks the model whenever an agent is started on it: `job work`, `job answer`, `job return`. Set it with `job new --model`, `job edit --model` or `job work --model`; it stays with the job. Unknown names are refused. An expensive model is never a default, only the owner may choose one and only with `--expensive`, and at most `max_jobs` (default 1) active jobs may use it at once; `job work` checks that before reserving. A model for an executor whose launch entry has no `{model}` is refused. The reservation records the model: `Reserve B12: for claude@server (opus)`.
+
+```json
+"model": "opus",
+"models": { "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5",
+            "fable": { "id": "claude-fable-5-2", "expensive": true, "max_jobs": 1 } },
+"interactive": ["claude", "--model", "{model}", "{prompt}"]
+```
 
 `solos job work <id> [--by <executor>] [--headless] [--no-rex]` (owner only) reserves an open job for the executor (`claimed_by` the executor, `claim_session: handoff`, event `reserved`), checking its areas, freeze and `max_workers`. It then opens a Rex tab named after the job, in a Rex session named after the space, on the executor's host, running the launch command in the executor's checkout (the space's path in `spaces.json`, where `~` is the executor's home) with this prompt:
 
