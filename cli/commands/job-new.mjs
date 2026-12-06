@@ -8,10 +8,11 @@ import { today, nowIso } from '../lib/config.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
 import { newSession, writeClaim } from '../lib/claims.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
+import { editText } from '../lib/editor.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--model m [--expensive]] [--next "..."] [--start]',
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--start]',
   booleans: ['start', 'review', 'expensive'],
 };
 
@@ -25,6 +26,7 @@ export async function run(ctx) {
   if (!title) usage('A job needs a title.', meta.usage);
   if (!f.area) usage('A job needs an area.', `solos job new ${space.name}/<area> "<title>", with an area of: ${space.areas.join(', ')}`);
   space.assertArea(f.area);
+  const goal = f.goal === true ? editText('', 'goal') : typeof f.goal === 'string' ? f.goal.trim() : '';
   const model = typeof f.model === 'string' ? f.model : 'none';
   assertModelChoice(space, exec, model, f);
   const priority = String(f.priority || 2);
@@ -50,7 +52,8 @@ export async function run(ctx) {
         updated: today(), next: f.next || 'none', waiting_on: 'none',
         claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
       };
-      fs.writeFileSync(file, newJobText(fields, title));
+      const text = newJobText(fields, title);
+      fs.writeFileSync(file, goal ? text.replace('\n## Goal\n\n', `\n## Goal\n\n${goal}\n\n`) : text);
       const idFile = space.file('.solos', 'next-id');
       fs.mkdirSync(path.dirname(idFile), { recursive: true });
       fs.writeFileSync(idFile, `${n + 1}\n`);
@@ -63,5 +66,5 @@ export async function run(ctx) {
   out.line(`Created ${space.name}/${id}: ${title}${f.start ? ' (claimed by you)' : ''}`);
   out.line(`File: ${path.relative(space.root, file)}`);
   if (f.start) out.next(`solos context ${id}`, `solos checkpoint ${id} "<what happened>"`);
-  else out.next(`solos start ${id}`, `solos job edit ${id} --goal "..." to fill in the goal`);
+  else out.next(goal ? `solos job work ${id} to start an agent on it` : `solos job edit ${id} --goal to write the goal`, `solos start ${id} to claim it yourself`);
 }

@@ -64,6 +64,22 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
   return true;
 }
 
+// Closes the job's tabs on the machine of the executor that held it, after the job is finished.
+// Best effort: Rex missing or unreachable changes nothing. Returns how many tabs were closed.
+export function closeTabs(ctx, space, id, by) {
+  const entry = by && space.executors[by];
+  const rex = rexBin();
+  if (!entry || !hasLaunch(entry) || !rex) return 0;
+  const host = machineOf(by) !== machineOf(ctx.executor) ? (entry.host || machineOf(by)) : null;
+  const rx = a => execFileSync(rex, [...(host ? ['-S', host] : []), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    if (!sessionNames(rx(['session', 'ls', '--json'])).includes(space.name)) return 0;
+    const tabs = windowsLabelled(rx(['window', 'ls', '-s', space.name, '--json']), id);
+    if (tabs.length) rx(['window', 'close', '-s', space.name, ...tabs]);
+    return tabs.length;
+  } catch { return 0; }
+}
+
 function windowsLabelled(json, label) {
   try { return (JSON.parse(json).windows || []).filter(w => w.label === label).map(w => w.window_id); } catch { return []; }
 }

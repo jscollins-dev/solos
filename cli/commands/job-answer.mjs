@@ -5,8 +5,9 @@ import { message } from '../lib/events.mjs';
 import { findJob, normalizeId } from '../lib/jobs.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
 import { startExecutor } from '../lib/launch.mjs';
+import { assertModelChoice } from '../lib/models.mjs';
 
-export const meta = { name: 'job answer', summary: 'Owner only: answers a question on a job and starts its agent again.', usage: 'solos job answer <id> "<answer>" [--no-start]', booleans: ['no-start', 'headless', 'no-rex'] };
+export const meta = { name: 'job answer', summary: 'Owner only: answers a question on a job and starts its agent again.', usage: 'solos job answer <id> "<answer>" [--model m [--expensive]] [--no-start]', booleans: ['no-start', 'headless', 'no-rex', 'expensive'] };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
@@ -14,10 +15,13 @@ export async function run(ctx) {
   const text = args._.slice(1).join(' ').trim();
   if (!args._[0] || !text) usage('Answer needs a job id and the answer.', meta.usage);
   const id = normalizeId(space, args._[0]);
+  const model = typeof args.flags.model === 'string' ? args.flags.model : null; // kept on the job
+  if (model) assertModelChoice(space, exec, model, args.flags);
   const { pushed, result } = await transact(space, {
     needsPush: true,
     attempt: () => {
       const job = findJob(space, id); const d = job.data;
+      if (model) job.set('model', model);
       job.append(exec, 'answer', text).touch();
       // Not in the transition table for unclaimed jobs: a released waiting job has nobody to work it, so it reopens.
       if (d.status === 'waiting' || d.status === 'blocked')

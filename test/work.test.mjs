@@ -138,3 +138,30 @@ test('models: the job model is used; fable needs the owner, --expensive, and one
   assert.equal(c.code, 0, 'model is a valid job field: ' + c.stdout);
   w.cleanup();
 });
+
+test('goals from an editor; return --model switches model; approve closes the job tab', () => {
+  const { w, o, a, rex, id, work } = setup();
+  const ok = r => { assert.equal(r.code, 0, r.stdout + r.stderr); return r.json; };
+  // An "editor" that appends a line to whatever it is given.
+  const ed = path.join(w.root, 'ed.sh');
+  fs.writeFileSync(ed, '#!/bin/sh\nprintf "Second line from the editor.\\n" >> "$1"\n', { mode: 0o755 });
+  const env = { SOLOS_REX: rex.bin, SOLOS_EDITOR: ed };
+
+  const made = ok(o.run(['job', 'new', '--area', 'development', 'Long brief', '--goal', 'First line.'], { env }));
+  assert.match(fs.readFileSync(path.join(o.space, made.path), 'utf8'), /## Goal\n\nFirst line\.\n\n## Done means/);
+  ok(o.run(['job', 'edit', made.id, '--goal'], { env }));
+  const goal = ok(o.run(['job', 'show', made.id])).path;
+  assert.match(fs.readFileSync(path.join(o.space, goal), 'utf8'), /## Goal\n\nFirst line\.\n\nSecond line from the editor\./, 'the editor starts from the current goal');
+
+  ok(o.run(['job', 'edit', id, '--review']));
+  ok(work([id]));
+  ok(a.run(['start', id])); ok(a.run(['checkpoint', id, 'Did it'])); ok(a.run(['job', 'done', id, 'Done']));
+  const ret = ok(o.run(['job', 'return', id, 'Again, quicker', '--model', 'sonnet'], { env }));
+  assert.equal(ret.model, 'sonnet');
+  ok(a.run(['start', id])); ok(a.run(['checkpoint', id, 'Again'])); ok(a.run(['job', 'done', id, 'Done again']));
+  const before = rex.calls().length;
+  const ap = ok(o.run(['job', 'approve', id], { env }));
+  assert.equal(ap.tabs_closed, 1);
+  assert.ok(rex.calls().slice(before).some(c => c.includes('close') && c.includes('window:old')));
+  w.cleanup();
+});

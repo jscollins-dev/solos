@@ -4,10 +4,13 @@ import { oneLine } from '../lib/frontmatter.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob, setSection, moveJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
+import { editText } from '../lib/editor.mjs';
+import { getSection } from '../lib/lifecycle.mjs';
+import { findJob } from '../lib/jobs.mjs';
 
 export const meta = {
   name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review.',
-  usage: 'solos job edit <id> [--title t] [--next n] [--goal g] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review] [--model m|none [--expensive]]',
+  usage: 'solos job edit <id> [--title t] [--next n] [--goal g, or --goal alone to use your editor] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review] [--model m|none [--expensive]]',
   booleans: ['review', 'no-review', 'expensive'],
 };
 
@@ -29,7 +32,8 @@ export async function run(ctx) {
   if (f.review && f['no-review']) usage('Pass --review or --no-review, not both.');
   if ('priority' in f && !['1', '2', '3'].includes(String(f.priority))) usage('Priority is 1, 2 or 3.');
   if ('status' in f && !STATUSES.includes(f.status)) usage(`"${f.status}" is not a status.`, `Statuses: ${STATUSES.join(', ')}.`);
-  for (const k of given) if (f[k] === true && !['review', 'no-review'].includes(k)) usage(`--${k} needs a value.`, meta.usage);
+  for (const k of given) if (f[k] === true && !['review', 'no-review', 'goal'].includes(k)) usage(`--${k} needs a value.`, meta.usage);
+  if (f.goal === true) f.goal = editText(getSection(findJob(space, args._[0]).body, 'Goal') || '', 'goal');
 
   const { job, pushed } = await changeJob(ctx, args._[0], {
     needsPush: 'status' in f,
