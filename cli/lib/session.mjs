@@ -21,12 +21,15 @@ export function refuseHeld(job) {
 // is accepted (an open one, reserved by solos job work, becomes in-progress); otherwise the job must be open and unclaimed.
 export async function claimJob(space, exec, idArg) {
   const session = newSession(); const at = nowIso();
-  const { pushed, result } = await transact(space, {
+  let result = {};
+  const { pushed } = await transact(space, {
     needsPush: true,
     attempt: () => {
       const job = findJob(space, idArg);
       const d = job.data;
+      result = { job };
       const handoff = d.claimed_by === exec && d.claim_session === 'handoff';
+      result.from = handoff ? 'reservation' : 'new';
       if (job.claimed && !handoff) {
         if (d.claimed_by === exec) refuse(`You already hold ${d.id}.`, `solos resume ${d.id}`);
         refuseHeld(job);
@@ -42,13 +45,15 @@ export async function claimJob(space, exec, idArg) {
   });
   const job = result.job;
   writeClaim(space.name, { id: job.id, space: space.name, executor: exec, session, claimed_at: job.data.claimed_at });
-  return { job, session, pushed };
+  return { job, session, pushed, from: result.from };
 }
 
-export function printClaim(out, space, { job, session, pushed }) {
+export function printClaim(out, space, { job, session, pushed, from }) {
   const d = job.data;
   out.set('id', d.id).set('session', session).set('path', job.rel).set('pushed', pushed).set('job', d);
-  out.line(`You hold ${space.name}/${d.id}: ${d.title}`);
+  if (from) out.set('claim', from);
+  const how = from === 'reservation' ? 'Took up the reservation; you now hold' : from === 'new' ? 'Claimed; you now hold' : 'You hold';
+  out.line(`${how} ${space.name}/${d.id}: ${d.title}`);
   out.line(`Area: ${d.area}   Priority: ${d.priority}   Status: ${d.status}   File: ${job.rel}`);
   if (d.next !== 'none') out.line(`Next action: ${d.next}`);
   out.next(`solos context ${d.id}   (read the job, its rules and its area before working)`,
@@ -58,8 +63,10 @@ export function printClaim(out, space, { job, session, pushed }) {
 
 // Best-effort update of the checkout before reading it. Offline, the local state is used as it is.
 export function refresh(space) {
-  if (git(space.root, ['pull', '--quiet', '--rebase', '--autostash'], { allowFail: true }) === null)
+  if (git(space.root, ['pull', '--quiet', '--rebase', '--autostash'], { allowFail: true }) === null) {
     git(space.root, ['rebase', '--abort'], { allowFail: true });
+    space.offline = true;
+  }
 }
 
 const looksLikeId = (space, s) => new RegExp(`^([\\w-]+/)?(${space.prefix})?\\d+$`).test(s);

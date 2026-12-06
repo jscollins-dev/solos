@@ -96,7 +96,10 @@ export const listJobs = space => listJobFiles(space).map(f => new Job(space, f))
 export function findJob(space, idArg) {
   const id = normalizeId(space, idArg);
   const hits = listJobFiles(space).filter(f => path.basename(f) === `${id}.md` || path.basename(f).startsWith(`${id}-`));
-  if (!hits.length) refuse(`No job ${id} in ${space.name}.`, '`solos jobs` lists jobs.');
+  if (!hits.length) {
+    if (space.offline) refuse(`No job ${id} in ${space.name} as of your last pull, and GitHub cannot be reached now.`, 'It may be newer than your copy; try again when online.', 4);
+    refuse(`No job ${id} in ${space.name}.`, '`solos jobs` lists jobs.');
+  }
   if (hits.length > 1) refuse(`Job ${id} exists twice: ${hits.map(h => path.relative(space.root, h)).join(', ')}.`, 'Run `solos check` and fix the duplicate.', 5);
   return new Job(space, hits[0]);
 }

@@ -12,6 +12,7 @@ export async function transact(space, { needsPush, attempt, tries = 5 }) {
   }
   for (let i = 0; i < tries; i++) {
     if (!fetch(cwd)) {
+      space.offline = true;
       if (needsPush) throw new SolosError('Cannot reach the remote, and this change needs a push to count.', { fix: 'Try again when online. Nothing was changed.', code: 4 });
       const r = attempt(); commit(cwd, r.files, r.message);
       return { pushed: false, queued: true, result: r };

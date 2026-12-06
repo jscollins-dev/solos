@@ -68,6 +68,8 @@ export async function run(ctx) {
   }
   for (const r of repos) {
     git(r, ['config', 'core.hooksPath', hooks]);
+    // So git log --show-signature and %G? check against the space's own signers, as CI does.
+    if (fs.existsSync(path.join(r, 'allowed_signers'))) git(r, ['config', 'gpg.ssh.allowedSignersFile', path.join(r, 'allowed_signers')]);
     if (key) {
       git(r, ['config', 'gpg.format', 'ssh']);
       git(r, ['config', 'user.signingkey', key]);
@@ -81,7 +83,8 @@ export async function run(ctx) {
   const publicRepos = [];
   for (const p of loadPublic(config).repos) {
     if (!p.path) continue;
-    if (!fs.existsSync(p.path) || git(p.path, ['rev-parse', '--show-toplevel'], { allowFail: true }) === null) { out.line(`! public repo ${p.url}: no git checkout at ${p.path}`); continue; }
+    // Most machines (agents' included) have no checkout of the public repos; nothing to protect there, so no warning.
+    if (!fs.existsSync(p.path) || git(p.path, ['rev-parse', '--show-toplevel'], { allowFail: true }) === null) continue;
     git(p.path, ['config', 'core.hooksPath', hooks]);
     publicRepos.push(p.path);
   }
@@ -92,7 +95,7 @@ export async function run(ctx) {
   const steps = ['solos doctor'];
   if (key) {
     const pub = fs.readFileSync(key + '.pub', 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
-    steps.push(`ask the owner to add this line to each space's allowed_signers: ${exec} ${pub}`);
+    steps.push(`ask the owner to add this line to each space's allowed_signers: ${exec} namespaces="git" ${pub}`);
   } else steps.push('signing: rerun with --signing-key <ssh key> so CI can tell executors apart');
   out.next(...steps);
 }

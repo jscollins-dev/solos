@@ -208,3 +208,28 @@ test('a worker job reports to the orchestrator holding its parent; inbox and For
   assert.deepEqual(ok(o.run(['inbox'])).items.map(i => i.id), [solo]);
   w.cleanup();
 });
+
+test('inbox lists held jobs apart from items; start says whether it claimed or took up a reservation', () => {
+  const w = world(); const o = w.machine('owner'); const a = w.machine('alpha@m1');
+  const ok = r => { assert.equal(r.code, 0, r.stdout + (r.stderr || '')); return r.json; };
+  const id = ok(o.run(['job', 'new', '--area', 'development', 'Held job'])).id;
+  const s = ok(a.run(['start', id]));
+  assert.equal(s.claim, 'new');
+  const inbox = ok(a.run(['inbox']));
+  assert.deepEqual(inbox.items, [], 'a held job is not waiting on anyone, so a wake hook keyed on items stays quiet');
+  assert.deepEqual(inbox.holding.map(h => [h.id, h.act]), [[id, `solos resume ${id}`]]);
+  ok(a.run(['ask', id, 'Which way?']));
+  assert.deepEqual(ok(a.run(['inbox'])).holding, [], 'a released (reserved) job is not held');
+  assert.equal(ok(o.run(['job', 'answer', id, 'Left', '--no-start'])).reserved_for, 'alpha@m1');
+  assert.equal(ok(a.run(['start', id])).claim, 'reservation');
+  w.cleanup();
+});
+
+test('offline, a job not in the local copy says the remote cannot be reached', () => {
+  const w = world(); const o = w.machine('owner'); const a = w.machine('alpha@m1');
+  a.git('remote', 'set-url', 'origin', '/nonexistent/remote.git');
+  const r = a.run(['note', 'T999', 'Hello']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + (r.stderr || ''), /as of your last pull, and GitHub cannot be reached/);
+  void o; w.cleanup();
+});
