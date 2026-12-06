@@ -1,0 +1,33 @@
+# Copy to .github/workflows/solos.yml in a space. Set the repository variable SOLOS_CORE_REPO
+# to the clone URL of the solos core; the version comes from "core" in space.json.
+name: solos
+on: push
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch the solos core
+        run: git clone --quiet --depth 1 --branch "v$(node -p 'require("./space.json").core')" "${{ vars.SOLOS_CORE_REPO }}" "$RUNNER_TEMP/solos"
+      - name: Check the space
+        run: node "$RUNNER_TEMP/solos/cli/solos.mjs" check --all
+      - name: Scan the pushed commits for secrets
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A new branch has no "before"; scan everything against the empty tree.
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then BEFORE=$(git hash-object -t tree /dev/null); fi
+          git diff -U0 --no-color "$BEFORE" HEAD > "$RUNNER_TEMP/pushed.diff"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const { scanDiff } = await import(process.env.RUNNER_TEMP + "/solos/cli/lib/secrets.mjs");
+            const found = scanDiff(fs.readFileSync(process.env.RUNNER_TEMP + "/pushed.diff", "utf8"));
+            for (const f of found) console.log(`${f.file}:${f.line} looks like a secret (${f.rule})`);
+            process.exit(found.length ? 1 : 0);
+          '

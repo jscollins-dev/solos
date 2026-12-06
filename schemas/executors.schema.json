@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SOLOS executors.json",
+  "description": "Who may claim what in a space (docs/spec.md, \"executors.json\"). An executor not listed may not claim; the owner always may.",
+  "type": "object",
+  "required": ["executors"],
+  "properties": {
+    "executors": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[^@\\s]+@[^@\\s]+$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["areas", "tier", "ship", "max_workers"],
+        "properties": {
+          "areas": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Areas from space.json, or \"*\" for all." },
+          "tier": { "type": "string", "minLength": 1, "description": "For example read or build." },
+          "ship": { "type": "boolean" },
+          "max_workers": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}

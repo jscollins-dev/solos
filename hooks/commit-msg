@@ -1,0 +1,24 @@
+#!/usr/bin/env node
+// In a SOLOS space, a hand commit must name the job it belongs to (a `Job: <id>` trailer),
+// and this machine must hold the claim on that job.
+import fs from 'node:fs';
+import path from 'node:path';
+import { git } from '../cli/lib/git.mjs';
+import { parseTrailers } from '../cli/lib/events.mjs';
+import { readClaim } from '../cli/lib/claims.mjs';
+import { spaceAt, hookExecutor, exempt, refuseHook } from '../cli/lib/guard.mjs';
+
+const cwd = process.cwd();
+const space = spaceAt(cwd);
+const exec = hookExecutor();
+if (!space || exempt(space, exec)) process.exit(0);
+// Merge commits from a plain `git pull` carry no job of their own.
+if (fs.existsSync(path.join(git(cwd, ['rev-parse', '--git-dir']), 'MERGE_HEAD'))) process.exit(0);
+
+const msg = fs.readFileSync(process.argv[2], 'utf8').split('\n').filter(l => !l.startsWith('#')).join('\n');
+const id = parseTrailers(msg).job;
+const how = `Run \`solos start <id>\` first and end the message with a \`Job: <id>\` trailer, or record progress with \`solos checkpoint <id> "..."\`.`;
+if (!id || id === 'none') refuseHook(['The commit message has no `Job: <id>` trailer.'], how);
+if (!exec) refuseHook(['No executor identity, so no claim can be checked.'], 'Set SOLOS_EXECUTOR (for example claude@laptop) or run `solos setup`.');
+const claim = /^[A-Za-z]+\d+$/.test(id) ? readClaim(space.name, id) : null;
+if (!claim || claim.executor !== exec) refuseHook([`${exec} holds no claim on ${id} on this machine.`], how);

@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Refuses staged secrets anywhere, and in a SOLOS space, hand changes to job files' frontmatter, job files
+// being added, removed or moved, and .solos/next-id. Those go through `solos` so claims and ids stay sound.
+import { git } from '../cli/lib/git.mjs';
+import { scanStaged } from '../cli/lib/secrets.mjs';
+import { spaceAt, hookExecutor, exempt, isJobPath, refuseHook } from '../cli/lib/guard.mjs';
+
+const cwd = process.cwd();
+
+const secrets = scanStaged(cwd);
+if (secrets.length) {
+  refuseHook(secrets.map(s => `${s.file}:${s.line} looks like a secret (${s.rule}).`),
+    'Remove it from the staged change and keep it in your secrets manager. If it is a fake test value, add a `solos-allow-secret` comment on that line.');
+}
+
+const space = spaceAt(cwd);
+if (!space || exempt(space, hookExecutor())) process.exit(0);
+
+const frontmatter = text => (text ?? '').match(/^---\n([\s\S]*?)\n---/)?.[1] ?? null;
+const show = spec => git(cwd, ['show', spec], { allowFail: true });
+
+const problems = [];
+const parts = git(cwd, ['diff', '--cached', '--name-status', '-M', '-z']).split('\0').filter(Boolean);
+for (let i = 0; i < parts.length;) {
+  const st = parts[i++][0];
+  const paths = st === 'R' || st === 'C' ? [parts[i++], parts[i++]] : [parts[i++]];
+  const file = paths[paths.length - 1];
+  if (paths.includes('.solos/next-id')) { problems.push('.solos/next-id is changed by hand. `solos job new` allocates ids.'); continue; }
+  if (!paths.some(p => isJobPath(space, p))) continue;
+  if (st === 'A' || st === 'C') problems.push(`${file} is a new job file. Create jobs with \`solos job new\`.`);
+  else if (st === 'D') problems.push(`${file} is deleted. Finish or drop jobs with \`solos job done\` or \`solos job drop\`.`);
+  else if (st === 'R') problems.push(`${paths[0]} is moved to ${file}. Jobs move when their status changes: \`solos job done\`, \`solos job drop\`, \`solos job reopen\`.`);
+  else if (frontmatter(show(`HEAD:${file}`)) !== frontmatter(show(`:${file}`)))
+    problems.push(`${file} has its frontmatter changed by hand. Use \`solos job edit\`, \`solos start\` or another solos command; body edits are fine.`);
+}
+if (problems.length) refuseHook(problems, `Unstage those changes (git restore --staged <file>) and use the solos command named, or ask ${space.owner}.`);

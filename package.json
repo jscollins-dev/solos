@@ -1,0 +1,10 @@
+{
+  "name": "solos",
+  "version": "0.1.0",
+  "description": "SOLOS: a terminal-first operating system for a one-person business and life, run by people and AI agents through one command.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "solos": "cli/solos.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}

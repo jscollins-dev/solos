@@ -1,0 +1,75 @@
+// solos job edit <id> [flags]: change a job's fields. Status changes need a push; other edits queue offline.
+import { jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
+import { oneLine } from '../lib/frontmatter.mjs';
+import { refuse, usage } from '../lib/errors.mjs';
+import { changeJob, setSection, moveJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
+
+export const meta = {
+  name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review.',
+  usage: 'solos job edit <id> [--title t] [--next n] [--goal g] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review]',
+  booleans: ['review', 'no-review'],
+};
+
+const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review'];
+
+function checkStatus(id, from, to) {
+  if (to === 'done') refuse(`job edit does not finish jobs.`, `solos job done ${id} "<outcome>"`);
+  if (to === 'dropped') refuse(`job edit does not drop jobs.`, `solos job drop ${id} "<why>"`);
+  if (to === 'review') refuse(`job edit does not submit for review.`, `solos job done ${id} "<outcome>" submits it when review is set.`);
+  assertTransition(from, to);
+  if (from === 'open') refuse(`Starting work is a claim, not an edit.`, `solos start ${id}`);
+  if (to === 'open') refuse(`Reopening is the owner's call.`, `solos job reopen ${id} "<why>"`);
+}
+
+export async function run(ctx) {
+  const { args, out } = ctx; const f = args.flags; const exec = ctx.executor; const space = ctx.space;
+  const given = FIELDS.filter(k => k in f);
+  if (!args._[0] || !given.length) usage('Nothing to change.', meta.usage);
+  if (f.review && f['no-review']) usage('Pass --review or --no-review, not both.');
+  if ('priority' in f && !['1', '2', '3'].includes(String(f.priority))) usage('Priority is 1, 2 or 3.');
+  if ('status' in f && !STATUSES.includes(f.status)) usage(`"${f.status}" is not a status.`, `Statuses: ${STATUSES.join(', ')}.`);
+  for (const k of given) if (f[k] === true && !['review', 'no-review'].includes(k)) usage(`--${k} needs a value.`, meta.usage);
+
+  const { job, pushed } = await changeJob(ctx, args._[0], {
+    needsPush: 'status' in f,
+    apply: job => {
+      const d = job.data; const id = d.id;
+      const unclaimedOpen = !job.claimed && d.status === 'open';
+      if (!(unclaimedOpen && space.canClaim(exec, d.area))) assertHolderOrOwner(space, job, exec, 'edit it');
+      // Turning review off would let a worker skip the owner's check.
+      if (f['no-review']) space.assertOwner(exec, 'turn review off');
+      const changed = [];
+      if ('status' in f && f.status !== d.status) { checkStatus(id, d.status, f.status); job.set('status', f.status); changed.push('status'); }
+      const waits = ['waiting', 'blocked'].includes(d.status);
+      if ('waiting-on' in f) {
+        if (!waits) refuse(`waiting_on is only for waiting or blocked jobs; ${id} is ${d.status}.`, `Add --status waiting or --status blocked.`);
+        job.set('waiting_on', f['waiting-on']); changed.push('waiting_on');
+      } else if (waits && d.waiting_on === 'none') {
+        refuse(`A ${d.status} job needs to say what it waits on.`, `Add --waiting-on "<who or what>".`);
+      } else if (!waits && d.waiting_on !== 'none') job.set('waiting_on', 'none');
+      if ('title' in f) {
+        job.set('title', f.title);
+        job.body = job.body.replace(new RegExp(`^# ${id}, .*$`, 'm'), `# ${id}, ${oneLine(f.title)}`);
+        changed.push('title');
+      }
+      if ('next' in f) { job.set('next', f.next); changed.push('next'); }
+      if ('priority' in f) { job.set('priority', String(f.priority)); changed.push('priority'); }
+      if (f.review) { job.set('review', space.owner); changed.push('review'); }
+      if (f['no-review']) { job.set('review', 'none'); changed.push('review'); }
+      if ('goal' in f) { job.body = setSection(job.body, 'Goal', String(f.goal)); changed.push('goal'); }
+      if ('project' in f) { job.set('project', f.project); changed.push('project'); }
+      if ('client' in f) { job.set('client', f.client); changed.push('client'); }
+      job.touch();
+      const files = moveJob(job, jobDir(space, d));
+      const text = changed.includes('status') ? `status ${d.status}` : changed.join(', ');
+      return { files, event: 'edited', text };
+    },
+  });
+  const d = job.data;
+  out.set('id', d.id).set('path', job.rel).set('pushed', pushed).set('job', d);
+  out.line(`Edited ${space.name}/${d.id}: ${d.title}`);
+  out.line(`Status: ${d.status}${d.waiting_on !== 'none' ? ` (waiting on ${d.waiting_on})` : ''}   Priority: ${d.priority}   File: ${job.rel}`);
+  if (!pushed) out.line('Not pushed yet: the commit is queued locally.');
+  if (!pushed) out.next('solos sync when back online');
+  out.next(`solos job show ${d.id}`);
+}

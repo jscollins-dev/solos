@@ -1,0 +1,79 @@
+// Secret scanning for hooks and CI. Results carry only a line number and a rule name, never the matched value.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { git } from './git.mjs';
+
+export const ALLOW_MARKER = 'solos-allow-secret';
+
+const RULES = [
+  ['private-key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/],
+  ['aws-access-key-id', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
+  ['github-token', /\b(?:ghp|gho|ghs)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}/],
+  ['stripe-live-key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
+  ['stripe-webhook-secret', /\bwhsec_[A-Za-z0-9]{20,}/],
+  ['slack-token', /\bxox[abposr]-[A-Za-z0-9-]{10,}/],
+  ['anthropic-key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
+  ['openai-key', /\bsk-proj-[A-Za-z0-9_-]{20,}/],
+  ['doppler-token', /\bdp\.(?:st|pt)\.[A-Za-z0-9._-]{20,}/],
+];
+// NAME_TOKEN=..., client_secret: "...", PASSWORD = '...' followed by a long value.
+const ASSIGN = /[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_.-]{20,})/i;
+
+function entropy(s) {
+  const n = {};
+  for (const c of s) n[c] = (n[c] || 0) + 1;
+  return -Object.values(n).reduce((h, k) => h + (k / s.length) * Math.log2(k / s.length), 0);
+}
+// Placeholders like "please_change_this_value" have no digits or little entropy; real keys have both.
+const randomLooking = v => /\d/.test(v) && /[A-Za-z]/.test(v) && entropy(v) >= 3.5;
+
+function scanLine(text) {
+  if (text.includes(ALLOW_MARKER)) return [];
+  const hits = RULES.filter(([, re]) => re.test(text)).map(([rule]) => rule);
+  if (!hits.length) {
+    const m = text.match(ASSIGN);
+    if (m && randomLooking(m[1])) hits.push('generic-secret');
+  }
+  return hits;
+}
+
+export function scanText(text) {
+  const found = [];
+  text.split('\n').forEach((l, i) => { for (const rule of scanLine(l)) found.push({ line: i + 1, rule }); });
+  return found;
+}
+
+// Scans the added lines of a unified diff (as from `git diff -U0`). Returns [{ file, line, rule }].
+export function scanDiff(diff) {
+  const found = [];
+  let file = null; let line = 0;
+  for (const l of diff.split('\n')) {
+    if (l.startsWith('+++ ')) { file = l === '+++ /dev/null' ? null : l.slice(4).replace(/^b\//, '').replace(/\t$/, ''); continue; }
+    const h = l.match(/^@@ -\S+ \+(\d+)(?:,\d+)? @@/);
+    if (h) { line = Number(h[1]); continue; }
+    if (!file) continue;
+    if (l.startsWith('+')) { for (const rule of scanLine(l.slice(1))) found.push({ file, line, rule }); line++; }
+    else if (l.startsWith(' ')) line++;
+  }
+  return found;
+}
+
+// The staged changes in cwd, plus gitleaks findings when gitleaks is installed.
+export function scanStaged(cwd) {
+  const diff = git(cwd, ['-c', 'core.quotePath=false', 'diff', '--cached', '-U0', '--no-color', '--no-ext-diff', '--diff-filter=ACMR']);
+  const found = scanDiff(diff);
+  for (const f of gitleaks(cwd)) if (!found.some(x => x.file === f.file && x.line === f.line)) found.push(f);
+  return found;
+}
+
+function gitleaks(cwd) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-gitleaks-'));
+  const report = path.join(dir, 'report.json');
+  try {
+    const r = spawnSync('gitleaks', ['protect', '--staged', '--redact', '--no-banner', '--exit-code', '0', '--report-format', 'json', '--report-path', report], { cwd, stdio: 'ignore' });
+    if (r.error || !fs.existsSync(report)) return [];
+    return JSON.parse(fs.readFileSync(report, 'utf8') || '[]').map(f => ({ file: f.File, line: f.StartLine, rule: `gitleaks:${f.RuleID}` }));
+  } catch { return []; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}

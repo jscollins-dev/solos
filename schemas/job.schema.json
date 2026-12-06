@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SOLOS job frontmatter",
+  "description": "The flat frontmatter of a job file, as an object of single-line strings (docs/spec.md, \"Job file\"). Field order is fixed as listed in required. `none` means empty. `solos check` also enforces what a schema cannot: id matches the file name and is unique, area is in space.json, parent exists, and the folder matches the status.",
+  "type": "object",
+  "required": ["id", "title", "status", "area", "pipeline", "project", "client", "parent", "priority", "review", "updated", "next", "waiting_on", "claimed_by", "claimed_at", "claim_session"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[A-Z]+\\d+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["open", "in-progress", "waiting", "blocked", "review", "done", "dropped"] },
+    "area": { "type": "string" },
+    "pipeline": { "type": "string" },
+    "project": { "type": "string" },
+    "client": { "type": "string" },
+    "parent": { "type": "string", "pattern": "^(none|[A-Z]+\\d+)$" },
+    "priority": { "enum": ["1", "2", "3"] },
+    "review": { "type": "string", "description": "none, or the owner." },
+    "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "next": { "type": "string" },
+    "waiting_on": { "type": "string" },
+    "claimed_by": { "type": "string" },
+    "claimed_at": { "type": "string" },
+    "claim_session": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "enum": ["waiting", "blocked"] } } },
+      "then": { "properties": { "waiting_on": { "not": { "const": "none" } } } },
+      "else": { "properties": { "waiting_on": { "const": "none" } } }
+    },
+    {
+      "description": "Claim fields are all none or all set.",
+      "anyOf": [
+        { "properties": { "claimed_by": { "const": "none" }, "claimed_at": { "const": "none" }, "claim_session": { "const": "none" } } },
+        { "properties": { "claimed_by": { "not": { "const": "none" } }, "claimed_at": { "not": { "const": "none" } }, "claim_session": { "not": { "const": "none" } } } }
+      ]
+    },
+    {
+      "description": "Only in-progress, waiting, blocked and review jobs may be claimed.",
+      "if": { "properties": { "status": { "enum": ["open", "done", "dropped"] } } },
+      "then": { "properties": { "claimed_by": { "const": "none" } } }
+    }
+  ]
+}

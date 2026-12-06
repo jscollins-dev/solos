@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SOLOS space.json",
+  "description": "The file at the root of a space repo (docs/spec.md, \"space.json\").",
+  "type": "object",
+  "required": ["name", "title", "job_prefix", "core", "format", "owner", "areas", "digest_to_model"],
+  "properties": {
+    "name": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "Short name; the repo is solos-<name>." },
+    "title": { "type": "string", "minLength": 1 },
+    "job_prefix": { "type": "string", "pattern": "^[A-Z]+$", "description": "Job ids are <prefix><number>." },
+    "core": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "The solos core version this space runs." },
+    "format": { "const": 1 },
+    "owner": { "type": "string", "minLength": 1, "description": "The owner's executor name." },
+    "areas": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+    "digest_to_model": { "type": "boolean" }
+  }
+}

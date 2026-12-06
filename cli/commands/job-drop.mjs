@@ -1,0 +1,26 @@
+// solos job drop <id> "<why>": stop a job for good (the owner can reopen it).
+import { assertTransition } from '../lib/jobs.mjs';
+import { usage } from '../lib/errors.mjs';
+import { removeClaim } from '../lib/claims.mjs';
+import { changeJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
+
+export const meta = { name: 'job drop', summary: 'Drops a job, with the reason.', usage: 'solos job drop <id> "<why>"' };
+
+export async function run(ctx) {
+  const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
+  const why = args._.slice(1).join(' ').trim();
+  if (!args._[0] || !why) usage('Say why the job is dropped.', meta.usage);
+  const { job, pushed } = await changeJob(ctx, args._[0], {
+    apply: job => {
+      assertHolderOrOwner(space, job, exec, 'drop it');
+      assertTransition(job.data.status, 'dropped');
+      job.set('status', 'dropped').release().append(exec, 'dropped', why).touch();
+      return { files: job.relocate(), event: 'dropped', text: why };
+    },
+  });
+  const d = job.data;
+  removeClaim(space.name, d.id);
+  out.set('id', d.id).set('status', d.status).set('path', job.rel).set('pushed', pushed);
+  out.line(`Dropped ${space.name}/${d.id}: ${d.title}`).line(`File: ${job.rel}`);
+  out.next('solos jobs --open', `${space.owner} can undo it: solos job reopen ${d.id} "<why>"`);
+}

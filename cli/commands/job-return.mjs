@@ -1,0 +1,24 @@
+// solos job return <id> "<what to fix>": the owner sends a job in review back to its holder.
+import { refuse, usage } from '../lib/errors.mjs';
+import { changeJob } from '../lib/lifecycle.mjs';
+
+export const meta = { name: 'job return', summary: 'Owner: sends a job in review back with what to fix.', usage: 'solos job return <id> "<what to fix>"' };
+
+export async function run(ctx) {
+  const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
+  const fix = args._.slice(1).join(' ').trim();
+  if (!args._[0] || !fix) usage('Say what to fix.', meta.usage);
+  space.assertOwner(exec, 'return jobs');
+  const { job, pushed } = await changeJob(ctx, args._[0], {
+    apply: job => {
+      const d = job.data;
+      if (d.status !== 'review') refuse(`${d.id} is ${d.status}, not in review.`, 'solos jobs --status review');
+      job.set('status', 'in-progress').set('next', fix).append(exec, 'returned', fix).touch();
+      return { files: [job.save()], event: 'returned', text: fix };
+    },
+  });
+  const d = job.data;
+  out.set('id', d.id).set('status', d.status).set('holder', d.claimed_by).set('pushed', pushed);
+  out.line(`Returned ${space.name}/${d.id} to ${d.claimed_by}: ${fix}`);
+  out.next('solos jobs --status review', `solos who`);
+}

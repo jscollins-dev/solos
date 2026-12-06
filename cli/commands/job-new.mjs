@@ -1,0 +1,61 @@
+// solos job new --area <area> "<title>": allocate the next id and create the job from the template.
+import fs from 'node:fs';
+import path from 'node:path';
+import { transact } from '../lib/txn.mjs';
+import { message } from '../lib/events.mjs';
+import { nextIdNumber, jobDir, slugify, newJobText, findJob } from '../lib/jobs.mjs';
+import { today, nowIso } from '../lib/config.mjs';
+import { usage, refuse } from '../lib/errors.mjs';
+import { newSession, writeClaim } from '../lib/claims.mjs';
+
+export const meta = {
+  name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
+  usage: 'solos job new --area <area> "<title>" [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--next "..."] [--start]',
+  booleans: ['start', 'review'],
+};
+
+export async function run(ctx) {
+  const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
+  const title = args._.join(' ').trim();
+  const f = args.flags;
+  if (!title) usage('A job needs a title.', meta.usage);
+  if (!f.area) usage('A job needs an area.', `--area one of: ${space.areas.join(', ')}`);
+  space.assertArea(f.area);
+  const priority = String(f.priority || 2);
+  if (!['1', '2', '3'].includes(priority)) usage('Priority is 1, 2 or 3.');
+  if (f.start) space.assertCanClaim(exec, f.area);
+  let parent = 'none';
+  if (f.parent) parent = findJob(space, f.parent).id;
+  const session = f.start ? newSession() : 'none';
+  const at = nowIso();
+
+  const { pushed, result } = await transact(space, {
+    needsPush: true,
+    attempt: () => {
+      const n = nextIdNumber(space);
+      const id = `${space.prefix}${n}`;
+      const dir = jobDir(space, { area: f.area, project: f.project, client: f.client });
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${id}-${slugify(title)}.md`);
+      if (fs.existsSync(file)) refuse(`${path.relative(space.root, file)} already exists.`, 'Run `solos check`.', 5);
+      const fields = {
+        id, title, status: f.start ? 'in-progress' : 'open', area: f.area, pipeline: f.pipeline || 'none',
+        project: f.project || 'none', client: f.client || 'none', parent, priority, review: f.review ? space.owner : 'none',
+        updated: today(), next: f.next || 'none', waiting_on: 'none',
+        claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
+      };
+      fs.writeFileSync(file, newJobText(fields, title));
+      const idFile = space.file('.solos', 'next-id');
+      fs.mkdirSync(path.dirname(idFile), { recursive: true });
+      fs.writeFileSync(idFile, `${n + 1}\n`);
+      return { id, file, files: [file, idFile], message: message('created', { id, area: f.area, space: space.name, executor: exec, session }, title) };
+    },
+  });
+  const { id, file } = result;
+  if (f.start) writeClaim(space.name, { id, space: space.name, executor: exec, session, claimed_at: at });
+  out.set('id', id).set('path', path.relative(space.root, file)).set('claimed', !!f.start).set('pushed', pushed);
+  out.line(`Created ${space.name}/${id}: ${title}${f.start ? ' (claimed by you)' : ''}`);
+  out.line(`File: ${path.relative(space.root, file)}`);
+  if (f.start) out.next(`solos context ${id}`, `solos checkpoint ${id} "<what happened>"`);
+  else out.next(`solos start ${id}`, `solos job edit ${id} --goal "..." to fill in the goal`);
+}

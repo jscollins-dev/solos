@@ -1,0 +1,171 @@
+# SOLOS core spec (v0)
+
+The contract every part of the `solos` command follows. Code that disagrees with this file is wrong, or this file needs a change first.
+
+## Words
+
+- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`.
+- **Space:** one repo of work (`solos-<name>`), with `space.json` at its root.
+- **Executor:** who runs a command, as `name@host` (for example `claude@laptop`). The owner is the executor named in `space.json` `owner` (for example `sam`).
+- **Job:** one markdown file with flat frontmatter. One job, one holder.
+- **Claim session:** a random id made by `solos start`, so one executor running several workers can tell its claims apart.
+
+## Finding things
+
+| What | How |
+|---|---|
+| Config | `$SOLOS_CONFIG` (a path), else the path in `~/.config/solos/config` |
+| Space | `--space <name>` (looked up in config `spaces.json`), else the nearest `space.json` above the current folder |
+| Executor | `$SOLOS_EXECUTOR`, else the first line of `~/.config/solos/executor`, else refuse |
+| Local state | `$SOLOS_STATE` (a folder), else `~/.local/state/solos` |
+| Today | `$SOLOS_TODAY` (YYYY-MM-DD, for tests), else the local date |
+
+Local claim records live in `<state>/claims/<space>/<id>.json`: `{ "id", "space", "executor", "session", "claimed_at" }`. They are the machine's memory of which claims it holds. The job file is the truth; a local record without a matching job claim is stale and is removed when seen.
+
+## Files
+
+### `space.json`
+
+```json
+{
+  "name": "bakery",
+  "title": "Corner Bakery",
+  "job_prefix": "B",
+  "core": "0.1.0",
+  "format": 1,
+  "owner": "sam",
+  "areas": ["finance", "marketing"],
+  "digest_to_model": true
+}
+```
+
+### `executors.json` (space root)
+
+```json
+{
+  "executors": {
+    "claude@laptop": { "areas": ["*"], "tier": "build", "ship": false, "max_workers": 3 },
+    "helper@server": { "areas": ["marketing", "ops"], "tier": "read", "ship": false, "max_workers": 1 }
+  }
+}
+```
+
+An executor not listed may not claim. `"*"` means every area. The owner is always allowed.
+
+### `.solos/next-id` (space root)
+
+One line: the next job number, for example `109`. Allocation edits this file in the same commit that creates the job, so two agents allocating at once conflict in git and the loser retries.
+
+### Job file
+
+Path: `areas/<area>/jobs/<ID>-<slug>.md`, or `projects/<slug>/jobs/...`, or `clients/<slug>/jobs/...`. Finished jobs move to the sibling `jobs/done/` or `jobs/dropped/` folder. A job is found by id anywhere in the space; ids are unique per space.
+
+```
+---
+id: B12
+title: Book the oven service
+status: open
+area: development
+pipeline: none
+project: none
+client: none
+parent: none
+priority: 2
+review: none
+updated: 2026-12-05
+next: Start with the Turnstile check
+waiting_on: none
+claimed_by: none
+claimed_at: none
+claim_session: none
+---
+# B12, Book the oven service
+
+## Goal
+
+## Done means
+
+## Checkpoints
+```
+
+Field order is fixed as above. Values are single-line strings. `none` means empty.
+
+| Field | Values |
+|---|---|
+| status | `open`, `in-progress`, `waiting`, `blocked`, `review`, `done`, `dropped` |
+| priority | `1` (high), `2`, `3` |
+| review | `none`, the owner's name, for example `sam` |
+| waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
+| claimed_by / claimed_at / claim_session | all `none`, or all set. Only `in-progress`, `waiting`, `blocked`, `review` jobs may be claimed. |
+
+Status transitions (anything else is refused):
+
+| From | To | Command |
+|---|---|---|
+| open | in-progress | `start`, `next` |
+| in-progress | waiting | `ask`, `job edit --status waiting --waiting-on <who>` |
+| in-progress | blocked | `job edit --status blocked --waiting-on <what>` |
+| waiting, blocked | in-progress | `answer` (owner), `resume`, `job edit --status in-progress` |
+| waiting, blocked | open | `answer` (owner) on a job nobody holds |
+| in-progress | review | `job done` when `review` is set |
+| review | done | `job approve` (owner) |
+| review | in-progress | `job return` (owner) |
+| open, in-progress, waiting, blocked | done | `job done` (no review) |
+| open, in-progress, waiting, blocked, review | dropped | `job drop` |
+| done, dropped | open | `job reopen` (owner) |
+
+Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
+
+### `freeze.json` (config root)
+
+```json
+{ "all": null, "executors": { "helper@server": { "why": "runaway", "at": "2026-12-05T10:00:00Z" } } }
+```
+
+`all` is `null` or `{ "why", "at" }`. Every command except `doctor`, `show`, `jobs`, `who`, `bulletin`, `context`, `freeze`, `unfreeze` checks it first (after a best-effort `git pull` of config) and refuses with exit code 3 if this executor is frozen.
+
+## Commits and trailers
+
+Every commit `solos` makes:
+
+```
+<Event> B12: <text>
+
+Job: B12
+Event: <event>
+Area: development
+Space: bakery
+Executor: claude@laptop
+Session: <claim session or none>
+Via: solos
+```
+
+Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`.
+
+`solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
+
+## Pushing
+
+- **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `answer`, `end`, `handoff`, `take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
+- **Queues offline:** `checkpoint`, `note`, `job edit` without `--status`. If the push fails, the commit stays local and the command says to run `solos sync`.
+- **Push procedure:** `git pull --rebase`, then push. On rejection: pull with rebase, re-check the precondition (for example, the claim is still free or still ours), redo the change if the rebase conflicted, push again. Up to 5 tries. If a precondition fails after a pull, the local commit is undone (`git reset --hard` to the remote) and the command refuses.
+
+## Output
+
+- Human output by default; `--json` prints one JSON object.
+- Every successful command ends with a `Next:` block of one to three lines saying what to run next.
+- Refusals exit non-zero, print `Refused: <reason>` and a `Fix:` line. Exit codes: 1 refused, 2 usage error, 3 frozen, 4 push failed (offline), 5 internal error.
+- JSON shape: `{ "ok": true, ...data, "next": [..] }` or `{ "ok": false, "error": "...", "fix": "...", "code": n }`.
+
+## Code layout
+
+```
+cli/solos.mjs              entry: parses argv, finds the command module, runs it
+cli/commands/<name>.mjs    one file per command; `job new` is job-new.mjs
+cli/lib/*.mjs              shared code
+hooks/                     git hooks, installed with core.hooksPath
+schemas/                   JSON schemas for space.json, executors.json, job frontmatter
+test/                      node:test tests; test/helpers.mjs builds throwaway configs and spaces with bare remotes
+```
+
+Each command module exports `export const meta = { name, summary, usage, freezeCheck: true }` and `export async function run(ctx)`. `ctx` has `args` (parsed), `out` (output helper), and lazy getters for `config`, `space`, `executor`. Node 22, no dependencies.

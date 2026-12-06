@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { world } from './helpers.mjs';
+
+test('job new allocates ids, writes the template and pushes', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const r1 = a.run(['job', 'new', '--area', 'development', 'Wire the contact form']);
+  assert.equal(r1.code, 0, r1.stderr); assert.equal(r1.json.id, 'T1'); assert.equal(r1.json.pushed, true);
+  const r2 = a.run(['job', 'new', '--area', 'marketing', 'Second job']);
+  assert.equal(r2.json.id, 'T2');
+  const text = a.read(r1.json.path);
+  assert.match(text, /^---\nid: T1\ntitle: Wire the contact form\nstatus: open\narea: development/);
+  assert.match(a.git('log', '-1', '--format=%B'), /Job: T2\nEvent: created/);
+  assert.equal(a.git('status', '-sb').includes('ahead'), false);
+  w.cleanup();
+});
+
+test('job new refuses an unknown area', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const r = a.run(['job', 'new', '--area', 'cooking', 'x']);
+  assert.equal(r.code, 2); assert.match(r.json.error, /not an area/);
+  w.cleanup();
+});
+
+test('two machines allocating at once get different ids', async () => {
+  const w = world(); const a = w.machine('alpha@m1'); const b = w.machine('beta@m2');
+  const [ra, rb] = await Promise.all([a.runAsync(['job', 'new', '--area', 'development', 'From A']), b.runAsync(['job', 'new', '--area', 'development', 'From B'])]);
+  assert.equal(ra.code, 0, ra.stderr + ra.stdout); assert.equal(rb.code, 0, rb.stderr + rb.stdout);
+  assert.notEqual(ra.json.id, rb.json.id);
+  w.cleanup();
+});
+
+test('start claims; a second machine is refused with the holder and choices', () => {
+  const w = world(); const a = w.machine('alpha@m1'); const b = w.machine('beta@m2');
+  const id = a.run(['job', 'new', '--area', 'development', 'Claim me']).json.id;
+  const s = a.run(['start', id]);
+  assert.equal(s.code, 0, s.stderr); assert.equal(s.json.job.claimed_by, 'alpha@m1'); assert.equal(s.json.job.status, 'in-progress');
+  const r = b.run(['start', id]);
+  assert.equal(r.code, 1); assert.match(r.json.error, /claimed by alpha@m1/); assert.match(r.json.fix, /solos take/);
+  w.cleanup();
+});
+
+test('two machines starting the same job at once: exactly one wins', async () => {
+  const w = world(); const a = w.machine('alpha@m1'); const b = w.machine('beta@m2');
+  const id = a.run(['job', 'new', '--area', 'development', 'Race']).json.id;
+  b.git('pull', '-q');
+  const rs = await Promise.all([a.runAsync(['start', id]), b.runAsync(['start', id])]);
+  const wins = rs.filter(r => r.code === 0); const losses = rs.filter(r => r.code === 1);
+  assert.equal(wins.length, 1, JSON.stringify(rs)); assert.equal(losses.length, 1, JSON.stringify(rs));
+  assert.match(losses[0].json.error, /claimed by/);
+  w.cleanup();
+});
+
+test('an executor outside executors.json areas is refused', () => {
+  const w = world(); const g = w.machine('gamma@m3');
+  const id = g.run(['job', 'new', '--area', 'finance', 'Books']).json.id;
+  const r = g.run(['start', id]);
+  assert.equal(r.code, 1); assert.match(r.json.error, /may not claim finance/);
+  w.cleanup();
+});
+
+test('offline: start refuses and changes nothing', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const id = a.run(['job', 'new', '--area', 'development', 'Offline']).json.id;
+  a.git('remote', 'set-url', 'origin', '/nonexistent/remote.git');
+  const r = a.run(['start', id]);
+  assert.equal(r.code, 4); assert.equal(a.git('status', '--porcelain'), '');
+  assert.match(a.git('log', '-1', '--format=%s'), /^Create/);
+  w.cleanup();
+});
+
+test('a frozen executor is stopped with exit code 3', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const fs = require_fs();
+  fs.writeFileSync(a.config + '/freeze.json', JSON.stringify({ all: null, executors: { 'alpha@m1': { why: 'test', at: '2026-12-05T00:00:00Z' } } }));
+  const r = a.run(['job', 'new', '--area', 'development', 'x']);
+  assert.equal(r.code, 3); assert.match(r.json.error, /frozen/);
+  w.cleanup();
+});
+import fsMod from 'node:fs';
+function require_fs() { return fsMod; }
+
+test('solos commits only its own files, never other staged work', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const id = a.run(['job', 'new', '--area', 'development', 'Stray']).json.id;
+  fsMod.writeFileSync(a.space + '/stray.txt', 'mine\n'); a.git('add', 'stray.txt');
+  assert.equal(a.run(['start', id]).code, 0);
+  assert.doesNotMatch(a.git('show', '--name-only', '--format=', 'HEAD'), /stray\.txt/);
+  assert.match(a.git('status', '--porcelain'), /^A  stray\.txt/m);
+  w.cleanup();
+});

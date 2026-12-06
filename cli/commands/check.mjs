@@ -1,0 +1,136 @@
+// solos check [--all]: validate the space files and every job, print every problem. --all adds stale claims.
+import fs from 'node:fs';
+import path from 'node:path';
+import { parse, JOB_FIELDS } from '../lib/frontmatter.mjs';
+import { listJobFiles, STATUSES, CLAIMABLE } from '../lib/jobs.mjs';
+import { today } from '../lib/config.mjs';
+import { refuse, SolosError } from '../lib/errors.mjs';
+
+export const meta = {
+  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims.',
+  usage: 'solos check [--all]', booleans: ['all'], freezeCheck: false,
+};
+
+const STALE_DAYS = 2;
+const days = d => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 864e5;
+const isStr = v => typeof v === 'string' && v.trim() !== '';
+
+function checkSpaceJson(j, add) {
+  const want = {
+    name: v => isStr(v) && /^[a-z0-9-]+$/.test(v), title: isStr, job_prefix: v => isStr(v) && /^[A-Z]+$/.test(v),
+    core: v => isStr(v) && /^\d+\.\d+\.\d+$/.test(v), format: v => v === 1, owner: isStr,
+    areas: v => Array.isArray(v) && v.length > 0 && v.every(isStr), digest_to_model: v => typeof v === 'boolean',
+  };
+  for (const [k, ok] of Object.entries(want)) {
+    if (!(k in j)) add('space.json', `missing field "${k}"`);
+    else if (!ok(j[k])) add('space.json', `field "${k}" has an invalid value`);
+  }
+}
+
+function checkExecutors(space, add) {
+  const f = space.file('executors.json');
+  if (!fs.existsSync(f)) return;
+  let j;
+  try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return add('executors.json', `not valid JSON: ${e.message}`); }
+  if (!j || typeof j.executors !== 'object' || Array.isArray(j.executors)) return add('executors.json', 'needs an "executors" object');
+  for (const [name, e] of Object.entries(j.executors)) {
+    const at = `executor "${name}"`;
+    if (!/^[^@\s]+@[^@\s]+$/.test(name)) add('executors.json', `${at} is not name@host`);
+    if (!e || typeof e !== 'object') { add('executors.json', `${at} is not an object`); continue; }
+    if (!Array.isArray(e.areas) || !e.areas.every(isStr)) add('executors.json', `${at} needs "areas" as a list`);
+    else for (const a of e.areas) if (a !== '*' && !space.areas.includes(a)) add('executors.json', `${at} lists unknown area "${a}"`);
+    if (!isStr(e.tier)) add('executors.json', `${at} needs a "tier"`);
+    if (typeof e.ship !== 'boolean') add('executors.json', `${at} needs "ship" true or false`);
+    if (!Number.isInteger(e.max_workers) || e.max_workers < 1) add('executors.json', `${at} needs "max_workers" of 1 or more`);
+  }
+}
+
+function checkJob(space, file, d, order, body, all, add) {
+  const rel = path.relative(space.root, file);
+  const p = msg => add(rel, msg);
+  const missing = JOB_FIELDS.filter(k => !(k in d));
+  const extra = order.filter(k => !JOB_FIELDS.includes(k));
+  if (missing.length) p(`missing fields: ${missing.join(', ')}`);
+  if (extra.length) p(`unknown fields: ${extra.join(', ')}`);
+  if (!missing.length && !extra.length && order.join() !== JOB_FIELDS.join()) p(`fields out of order; the order is ${JOB_FIELDS.join(', ')}`);
+
+  if ('status' in d && !STATUSES.includes(d.status)) p(`status "${d.status}" is not one of ${STATUSES.join(', ')}`);
+  if ('priority' in d && !['1', '2', '3'].includes(d.priority)) p(`priority "${d.priority}" is not 1, 2 or 3`);
+  if ('review' in d && d.review !== 'none' && d.review !== space.owner) p(`review "${d.review}" is not none or ${space.owner}`);
+  const waits = d.status === 'waiting' || d.status === 'blocked';
+  if (waits && (!d.waiting_on || d.waiting_on === 'none')) p(`status ${d.status} needs waiting_on set`);
+  if (!waits && d.waiting_on && d.waiting_on !== 'none') p(`waiting_on is set but status is ${d.status}`);
+
+  const claim = ['claimed_by', 'claimed_at', 'claim_session'].map(k => d[k] ?? 'none');
+  const claimed = claim.some(v => v !== 'none');
+  if (claimed && claim.includes('none')) p('claimed_by, claimed_at and claim_session must be all none or all set');
+  if (claimed && d.status && !CLAIMABLE.includes(d.status)) p(`a ${d.status} job cannot be claimed`);
+
+  const base = path.basename(file);
+  if (!d.id) return;
+  if (!new RegExp(`^${space.prefix}\\d+$`).test(d.id)) p(`id "${d.id}" is not ${space.prefix}<number>`);
+  if (base !== `${d.id}.md` && !base.startsWith(`${d.id}-`)) p(`id ${d.id} does not match the file name`);
+  if ('area' in d && !space.areas.includes(d.area)) p(`area "${d.area}" is not in space.json`);
+
+  const dir = path.basename(path.dirname(file));
+  const finished = d.status === 'done' || d.status === 'dropped';
+  if (finished && dir !== d.status) p(`a ${d.status} job belongs in jobs/${d.status}/`);
+  if (!finished && STATUSES.includes(d.status) && dir !== 'jobs') p(`a ${d.status} job belongs in jobs/, not jobs/${dir}/`);
+
+  if (all && claimed && !claim.includes('none')) {
+    const now = days(today());
+    const recent = body.split('\n').some(l => {
+      const m = l.match(/^- (\d{4}-\d\d-\d\d) \d\d:\d\d (\S+): /);
+      return m && m[2] === d.claimed_by && now - days(m[1]) <= STALE_DAYS;
+    });
+    if (now - days(d.claimed_at) > STALE_DAYS && !recent)
+      p(`stale claim: ${d.claimed_by} claimed it at ${d.claimed_at} and has no checkpoint in the last ${STALE_DAYS} days`);
+  }
+}
+
+export async function run(ctx) {
+  const { args, out } = ctx;
+  let space;
+  try { space = ctx.space; } catch (e) {
+    if (e instanceof SolosError) throw e;
+    refuse(`space.json or executors.json cannot be read: ${e.message}`, 'Fix the file by hand, then run `solos check` again.');
+  }
+  const problems = [];
+  const add = (p, problem) => problems.push({ path: p, problem });
+
+  checkSpaceJson(space.json, add);
+  checkExecutors(space, add);
+
+  const jobs = [];
+  for (const file of listJobFiles(space)) {
+    const { data, order, body } = parse(fs.readFileSync(file, 'utf8'));
+    if (!order.length) { add(path.relative(space.root, file), 'no frontmatter'); continue; }
+    checkJob(space, file, data, order, body, !!args.flags.all, add);
+    jobs.push({ file, data });
+  }
+
+  const seen = new Map();
+  for (const { file, data } of jobs) if (data.id) seen.set(data.id, [...(seen.get(data.id) || []), path.relative(space.root, file)]);
+  for (const [id, files] of seen) if (files.length > 1) add(files.join(', '), `id ${id} is used ${files.length} times`);
+  for (const { file, data } of jobs)
+    if (data.parent && data.parent !== 'none' && !seen.has(data.parent)) add(path.relative(space.root, file), `parent ${data.parent} does not exist`);
+
+  const ids = jobs.map(j => (j.data.id || '').slice(space.prefix.length)).filter(n => /^\d+$/.test(n)).map(Number);
+  const idFile = space.file('.solos', 'next-id');
+  if (fs.existsSync(idFile)) {
+    const raw = fs.readFileSync(idFile, 'utf8').trim();
+    if (!/^\d+$/.test(raw)) add('.solos/next-id', `"${raw}" is not a number`);
+    else if (ids.length && Number(raw) <= Math.max(...ids)) add('.solos/next-id', `${raw} is not greater than the highest id ${space.prefix}${Math.max(...ids)}`);
+  } else if (ids.length) add('.solos/next-id', 'missing');
+
+  out.set('ok', problems.length === 0).set('problems', problems);
+  if (!problems.length) {
+    out.line(`${space.name}: no problems in ${jobs.length} job${jobs.length === 1 ? '' : 's'}.`);
+    out.next('solos jobs', !args.flags.all && 'solos check --all   (also reports stale claims)');
+    return;
+  }
+  for (const x of problems) out.line(`${x.path}: ${x.problem}`);
+  out.line(`\n${problems.length} problem${problems.length === 1 ? '' : 's'}.`);
+  out.next(`${space.owner} fixes these by hand (the hooks refuse job frontmatter edits from others)`, 'solos check again to confirm');
+  process.exitCode = 1;
+}
