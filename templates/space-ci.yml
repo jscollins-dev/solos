@@ -17,6 +17,15 @@ jobs:
         run: git clone --quiet --depth 1 --branch "v$(node -p 'require("./space.json").core')" "${{ vars.SOLOS_CORE_REPO }}" "$RUNNER_TEMP/solos"
       - name: Check the space
         run: node "$RUNNER_TEMP/solos/cli/solos.mjs" check --all
+      - name: Refuse rewritten history
+        if: github.event.forced
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # GitHub's free plan cannot block force pushes on private repos, so a force push is an alarm here:
+          # the owner compares with a checkout of their own and restores what was lost.
+          echo "This push rewrote history: ${BEFORE} is no longer an ancestor of the branch. Only the owner should ever do this."
+          exit 1
       - name: Check signatures and claims on the pushed commits
         env:
           BEFORE: ${{ github.event.before }}
