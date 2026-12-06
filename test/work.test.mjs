@@ -15,7 +15,8 @@ const EXECUTORS = {
 // A stand-in for rex: logs each call as a JSON line and lists no sessions.
 function fakeRex(dir) {
   const log = path.join(dir, 'rex.log'); const bin = path.join(dir, 'rex');
-  fs.writeFileSync(bin, `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))+"\\n")' "${log}" "$@"\ncase "$*" in *"session ls"*) echo '{"sessions":[]}';; esac\n`, { mode: 0o755 });
+  // After its first session new, it reports the session and one earlier tab per job, so the close path runs.
+  fs.writeFileSync(bin, `#!/bin/sh\nnode -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2))+"\\n")' "${log}" "$@"\ncase "$*" in *"session ls"*) if grep -q '"session","new"' "${log}"; then echo '{"sessions":[{"label":"test"}]}'; else echo '{"sessions":[]}'; fi;; *"window ls"*) echo '{"windows":[{"label":"T1","window_id":"window:old"}]}';; esac\n`, { mode: 0o755 });
   return { bin, calls: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] };
 }
 
@@ -90,8 +91,11 @@ test('ask stops the agent; job answer and job return start it again in a fresh t
   const env = { SOLOS_REX: rex.bin };
   const ans = o.run(['job', 'answer', id, 'Main page only'], { env });
   ok(ans); assert.equal(ans.json.launched, true);
-  const win = rex.calls().slice(before).find(c => c.includes('new') && c.includes('window'));
-  assert.ok(win, 'a new tab was opened'); assert.match(win.at(-1), new RegExp(`solos start ${id}`));
+  const calls = rex.calls().slice(before);
+  const opened = calls.findIndex(c => c.includes('new') && c.includes('window'));
+  const closed = calls.findIndex(c => c.includes('close'));
+  assert.ok(opened >= 0, 'a new tab was opened'); assert.match(calls[opened].at(-1), new RegExp(`solos start ${id}`));
+  assert.ok(closed > opened, 'the old tab is closed only after the new one opens'); assert.ok(calls[closed].includes('window:old'));
   const s = a.run(['start', id]);
   ok(s); assert.equal(s.json.job.status, 'in-progress');
   ok(a.run(['checkpoint', id, 'Wrote the report']));

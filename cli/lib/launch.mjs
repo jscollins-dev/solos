@@ -48,12 +48,12 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
   const S = host ? ['-S', host] : [];
   const rx = a => execFileSync(rex, [...S, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   try {
+    let old = [];
     if (!sessionNames(rx(['session', 'ls', '--json'])).includes(space.name)) rx(['session', 'new', space.name]);
-    else {
-      const old = windowsLabelled(rx(['window', 'ls', '-s', space.name, '--json']), id);
-      if (old.length) rx(['window', 'close', '-s', space.name, ...old]);
-    }
+    else old = windowsLabelled(rx(['window', 'ls', '-s', space.name, '--json']), id);
     rx(['window', 'new', '-s', space.name, id, '--focus=false', '--shell=none', '-c', '/', ...(mode === 'headless' ? ['--keep-open'] : []), '--', ...cmd]);
+    // Close earlier tabs only after the new one is open: closing a session's last tab ends the whole session.
+    if (old.length) rx(['window', 'close', '-s', space.name, ...old]);
   } catch (e) {
     refuse(`Rex could not open the tab${host ? ` on ${host}` : ''}: ${String(e.stderr || e.message).trim().split('\n')[0]}`,
       `The job stays reserved for ${by}. Retry with solos job work ${id}, or add --no-rex to get the command.`, 4);
