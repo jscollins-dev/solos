@@ -187,6 +187,8 @@ Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `rele
 
 Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
 
+Relays. The owner may name executors in `space.json` as `"relays": ["muse@server"]`: agents the owner talks to elsewhere, such as a chat, that may write down the owner's answers. A relay runs `solos job answer <id> "<the owner's words>" --relayed-from <owner>` on a question put to the owner; the history reads `muse@server (answer): relayed from sam: ...` and the commit carries `Relayed-for: sam`. A relay records answers only, never approvals, returns, drops or takes, and does not start other executors: a reserved job it answered for someone else is started by the owner (`job work`) or picked up by an executor that polls. When the owner is in the conversation while an agent works, the agent asks there and records the reply in a checkpoint; `solos ask` is for when nobody is there.
+
 Routing. A child job reports to whoever holds its parent, when that is not the owner (an orchestrator): its questions go there (`waiting_on`), and so does its review (`review` is set to the reviewer at `job done`). That holder may `job answer`, `job approve` and `job return` it; the owner always may too. Their answers, returns and approvals are written into the job's checkpoints with their name, so the owner sees them at review. Without such a parent, everything goes to the owner.
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
@@ -205,6 +207,7 @@ Every commit in a space is signed with the committer's own SSH key (`solos setup
 4. if it changes `allowed_signers`, `executors.json` or `space.json`, be signed by the owner;
 5. if it is a hand commit, not add, delete or move job files, change their frontmatter, or change `.solos/next-id`;
 6. if it says `Via: solos`, touch only job files and `.solos/next-id`, and change a job's frontmatter only when its signer held that job, holds the job's parent, or is claiming a job nobody held.
+7. if it has a `Relayed-for:` trailer, be an answer (`Event: answered`) naming the owner, signed by an executor listed in `relays` in `space.json` as it stood before the commit, and change only `status`, `waiting_on`, `next` and `updated` in the job's frontmatter.
 
 The owner is exempt from 3, 5 and 6. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
 

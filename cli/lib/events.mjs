@@ -5,17 +5,18 @@ const TITLES = { created: 'Create', claimed: 'Start', checkpoint: 'Checkpoint', 
   space: 'Create space', prefix: 'Change job prefix', spaces: '' };
 
 // for: who has to act next (an executor, or the owner's name), so agents polling git can find what is theirs.
-export function message(event, { id, area, space, executor, session = 'none', for: forWho = null }, text = '') {
+// relayedFor: the owner, when a relay executor records the owner's answer (Relayed-for: trailer).
+export function message(event, { id, area, space, executor, session = 'none', for: forWho = null, relayedFor = null }, text = '') {
   const head = id === 'none' ? (TITLES[event] ?? event) : `${TITLES[event] || event} ${id}`;
   const subject = `${head}${text ? (id === 'none' ? ' ' : ': ') + text.replace(/\s+/g, ' ').slice(0, 72) : ''}`.trim();
-  return `${subject}\n\nJob: ${id}\nEvent: ${event}\nArea: ${area}\nSpace: ${space}\nExecutor: ${executor}\nSession: ${session}\n${forWho ? `For: ${forWho}\n` : ''}Via: solos\n`;
+  return `${subject}\n\nJob: ${id}\nEvent: ${event}\nArea: ${area}\nSpace: ${space}\nExecutor: ${executor}\nSession: ${session}\n${forWho ? `For: ${forWho}\n` : ''}${relayedFor ? `Relayed-for: ${relayedFor}\n` : ''}Via: solos\n`;
 }
 
 export function parseTrailers(msg) {
   const t = {};
   for (const line of msg.split('\n')) {
-    const m = line.match(/^(Job|Event|Area|Space|Executor|Session|For|Via): (.+)$/);
-    if (m) t[m[1].toLowerCase()] = m[2].trim();
+    const m = line.match(/^(Job|Event|Area|Space|Executor|Session|For|Relayed-for|Via): (.+)$/);
+    if (m) t[m[1].toLowerCase().replace('-f', 'F')] = m[2].trim();
   }
   return t;
 }

@@ -11,7 +11,9 @@
 //   4. allowed_signers, executors.json and space.json change only in commits signed by the owner;
 //   5. a hand commit does not add, delete or move job files, change their frontmatter, or change .solos/next-id;
 //   6. a commit made through solos (Via: solos) touches only job files and .solos/next-id, and changes a job's
-//      frontmatter only if its signer held that job, holds its parent, or is claiming a job nobody held.
+//      frontmatter only if its signer held that job, holds its parent, or is claiming a job nobody held;
+//   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
+//      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +25,7 @@ import { isJobPath } from './guard.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
+const ANSWER_FIELDS = ['status', 'waiting_on', 'next', 'updated'];
 
 export function checkCommits(space, range) {
   const root = space.root;
@@ -57,6 +60,14 @@ export function checkCommits(space, range) {
       const owner = space.isOwner(principal);
       const viaSolos = t.via === 'solos';
       const merge = parents.length > 1;
+      let relayOk = false;
+      if (t.relayedFor) { // Rule 7.
+        const relays = (() => { try { return JSON.parse(show(`${parent}:space.json`) || '{}').relays || []; } catch { return []; } })();
+        if (t.event !== 'answered') add(`has Relayed-for: on a commit with Event: ${t.event || 'none'}; relays record answers only`);
+        else if (!space.isOwner(t.relayedFor)) add(`says Relayed-for: ${t.relayedFor}, but only ${space.owner}'s answers are relayed`);
+        else if (!relays.includes(principal)) add(`relays an answer for ${t.relayedFor}, but ${principal} is not a relay in space.json`);
+        else relayOk = true;
+      }
 
       // Rule 3: hand commits belong to a job their signer holds.
       if (!owner && !viaSolos && !merge) {
@@ -108,6 +119,12 @@ export function checkCommits(space, range) {
         const parentId = (after || before)?.parent;
         const supervisor = parentId && parentId !== 'none' ? claimHolder(root, sha, space.prefix, parentId) : null;
         const claimingFree = !was && (!after || [principal, null].includes(holderOf(after)));
+        if (relayOk && !(was === principal || supervisor === principal)) {
+          const changed = Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
+          const extra = changed.filter(k => !ANSWER_FIELDS.includes(k));
+          if (extra.length) add(`relays an answer but also changes ${extra.join(', ')} of ${c.to}`);
+          continue;
+        }
         if (!(was === principal || supervisor === principal || claimingFree))
           add(`changes ${c.to}${was ? `, which ${was} holds,` : ''} as ${principal}, who neither holds it nor its parent`);
       }

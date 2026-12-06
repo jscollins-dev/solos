@@ -14,6 +14,9 @@ export class Space {
   get prefix() { return this.json.job_prefix; }
   get owner() { return this.json.owner; }
   get areas() { return this.json.areas || []; }
+  // Executors the owner lets record the owner's answers given elsewhere (a chat): answers only, never approvals.
+  get relays() { return Array.isArray(this.json.relays) ? this.json.relays : []; }
+  isRelay(exec) { return this.relays.includes(exec); }
   isOwner(exec) { return exec === this.owner || exec.split('@')[0] === this.owner; }
   canClaim(exec, area) {
     if (this.isOwner(exec)) return true;

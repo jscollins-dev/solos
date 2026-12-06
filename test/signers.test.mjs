@@ -169,3 +169,34 @@ test('an orchestrator answering and returning its child job passes', () => {
   assert.deepEqual(found(alpha, base), []);
   w.cleanup();
 });
+
+test('a relay records the owner\'s answer given elsewhere; CI accepts it, and refuses relays it does not know', () => {
+  const { w, owner, alpha, beta, b, file, base } = twoHolders();
+  edit(owner, 'space.json', s => { const j = JSON.parse(s); j.relays = ['alpha@m1']; return JSON.stringify(j, null, 2) + '\n'; });
+  owner.git('pull', '-q'); owner.git('add', 'space.json'); commit(owner, 'Add alpha as a relay'); owner.git('push', '-q');
+  ok(beta.run(['ask', b, 'Left or right?']));
+  alpha.git('pull', '-q');
+
+  // A non-relay is refused; a relay may not answer for anyone but the owner.
+  beta.git('pull', '-q');
+  assert.match(JSON.stringify(beta.run(['job', 'answer', b, 'Left', '--relayed-from', 'owner']).json), /is not a relay/);
+  assert.match(JSON.stringify(alpha.run(['job', 'answer', b, 'Left', '--relayed-from', 'beta@m2']).json), /Only owner's answers can be relayed/);
+
+  const r = ok(alpha.run(['job', 'answer', b, 'Left', '--relayed-from', 'owner']));
+  assert.equal(r.relayed_from, 'owner');
+  assert.match(alpha.git('log', '-1', '--format=%B'), /^Relayed-for: owner$/m);
+  assert.match(fs.readFileSync(path.join(alpha.space, file(b)), 'utf8'), /alpha@m1 \(answer\): relayed from owner: Left/);
+  assert.match(JSON.stringify(alpha.run(['job', 'answer', b, 'Again', '--relayed-from', 'owner']).json), /is not waiting on owner/);
+  assert.deepEqual(found(alpha, base), []);
+
+  // Hand-made Relayed-for: on something other than an answer, or moving a claim, is caught.
+  const before = head(alpha);
+  edit(alpha, file(b), s => s.replace('claimed_by: beta@m2', 'claimed_by: alpha@m1'));
+  commit(alpha, `Answer ${b}: forged\n\nJob: ${b}\nEvent: answered\nExecutor: alpha@m1\nRelayed-for: owner\nVia: solos`);
+  edit(alpha, file(b), s => s.replace('priority: 2', 'priority: 1'));
+  commit(alpha, `Edit ${b}: forged\n\nJob: ${b}\nEvent: edited\nExecutor: alpha@m1\nRelayed-for: owner\nVia: solos`);
+  const p = found(alpha, before);
+  assert.match(p[0], /forged: relays an answer but also changes claimed_by/);
+  assert.match(p[1], /forged: has Relayed-for: on a commit with Event: edited; relays record answers only/);
+  w.cleanup();
+});
