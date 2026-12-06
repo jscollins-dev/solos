@@ -73,6 +73,7 @@ export function normalizeId(space, s) {
     v = id;
   }
   if (/^\d+$/.test(v)) v = space.prefix + v;
+  v = v.replace(/^[a-z]+(?=\d+$)/, m => m.toUpperCase());
   if (!new RegExp(`^${space.prefix}\\d+$`).test(v)) usage(`"${s}" is not a job id in ${space.name}.`, `Ids look like ${space.prefix}109.`);
   return v;
 }

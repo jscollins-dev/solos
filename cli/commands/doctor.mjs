@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { configPath, loadSpaces, spaceAllows } from '../lib/config.mjs';
+import { duplicatePrefixes } from '../lib/spaces.mjs';
 import { git } from '../lib/git.mjs';
 import { readFreeze } from '../lib/freeze.mjs';
 import { Space } from '../lib/space.mjs';
@@ -28,6 +29,8 @@ export async function run(ctx) {
     if (fz.all) add('warn', 'all executors are frozen', fz.all.why);
     else if (exec && fz.executors?.[exec]) add('warn', `${exec} is frozen`, fz.executors[exec].why);
     else add('ok', 'not frozen');
+    const dup = duplicatePrefixes(config);
+    add(dup.length ? 'fail' : 'ok', 'job prefixes unique', dup.length ? `shared: ${dup.join('; ')}; change one with solos space prefix` : '');
     for (const s of loadSpaces(config)) {
       if (!spaceAllows(s, exec)) { add('ok', `space ${s.name}: not for ${exec}`); continue; }
       if (!fs.existsSync(path.join(s.path, 'space.json'))) { add('fail', `space ${s.name}`, `not checked out at ${s.path}; run solos setup`); continue; }

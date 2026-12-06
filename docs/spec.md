@@ -15,12 +15,16 @@ The contract every part of the `solos` command follows. Code that disagrees with
 | What | How |
 |---|---|
 | Config | `$SOLOS_CONFIG` (a path), else the path in `~/.config/solos/config` |
-| Space | `--space <name>` (looked up in config `spaces.json`), else the nearest `space.json` above the current folder |
-
-`spaces.json` (config root): `{ "spaces": [{ "name", "repo", "path", "executors" }] }`. `executors` (optional) lists who may have a checkout of that space, by executor or by user name (`claude` covers `claude@box`); `solos setup` never clones a space for anyone not listed.
+| Space | `--space <name>`; else the job or scope named in the first argument (`B12` by its prefix, `bakery/B12`, `bakery/marketing`); else the nearest `space.json` above the current folder; else the only space checked out here; else refuse and ask which |
 | Executor | `$SOLOS_EXECUTOR`, else the first line of `~/.config/solos/executor`, else refuse |
 | Local state | `$SOLOS_STATE` (a folder), else `~/.local/state/solos` |
 | Today | `$SOLOS_TODAY` (YYYY-MM-DD, for tests), else the local date |
+
+`spaces.json` (config root): `{ "spaces": [{ "name", "repo", "path", "prefix", "executors" }] }`. `prefix` records the space's job prefix so names and prefixes can be checked for clashes even where a space is not checked out. `executors` (optional) lists who may have a checkout of that space, by executor or by user name (`claude` covers `claude@box`); `solos setup` never clones a space for anyone not listed.
+
+Commands that name a job work from any folder. Listing commands take a scope: `solos jobs` lists every space checked out here (or just the space whose folder you are in), `solos jobs bakery` one space, `solos jobs bakery/marketing` one area; `solos who` the same. `solos job new bakery/marketing "<title>"` creates a job from anywhere; `--area` still works inside a space.
+
+Space names and job prefixes are unique across `spaces.json`. A prefix is one to three capital letters chosen freely, not taken from the name: `bakery` can be `B` and `books` `BK`, and `B12` and `BK12` cannot be confused. `solos space new <name> --prefix <letters> --areas a,b [--repo <empty repo>]` refuses a clash, creates the checkout, pushes it and records it in `spaces.json`. `solos space prefix <space> <letters>` (owner) renames every job (`B12` becomes `X12`, parents too) while no job is claimed; old commits keep the old ids. `solos space list` shows names, prefixes and checkouts; `solos doctor` fails on a shared prefix.
 
 Local claim records live in `<state>/claims/<space>/<id>.json`: `{ "id", "space", "executor", "session", "claimed_at" }`. They are the machine's memory of which claims it holds. The job file is the truth; a local record without a matching job claim is stale and is removed when seen.
 
@@ -165,7 +169,7 @@ Session: <claim session or none>
 Via: solos
 ```
 
-Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`.
+Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
 

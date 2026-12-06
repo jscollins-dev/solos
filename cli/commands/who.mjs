@@ -1,22 +1,27 @@
-// solos who: every claimed job, its holder and their last checkpoint.
+// solos who [<space>]: every claimed job, its holder and their last checkpoint.
 import { listJobs } from '../lib/jobs.mjs';
 import { listClaims, removeClaim } from '../lib/claims.mjs';
+import { listScope } from '../lib/config.mjs';
 import { refresh } from '../lib/session.mjs';
 
-export const meta = { name: 'who', summary: 'Shows every claimed job: holder, session, since, last checkpoint.', usage: 'solos who', freezeCheck: false };
+export const meta = { name: 'who', summary: 'Shows every claimed job: holder, session, since, last checkpoint.', usage: 'solos who [<space>[/<area>]]', freezeCheck: false };
 
 export async function run(ctx) {
-  if (!ctx.args.flags.local) refresh(ctx.space); // best effort: show the latest state; --local reads the checkout as is
-  const { out } = ctx; const space = ctx.space;
-  const all = listJobs(space);
-  const held = all.filter(j => j.claimed).sort((a, b) => a.data.claimed_at.localeCompare(b.data.claimed_at));
-  // Local claim records the job files no longer back are stale (spec: "Finding things").
-  for (const rec of listClaims(space.name)) {
-    const j = all.find(x => x.id === rec.id);
-    if (!j || j.data.claimed_by !== rec.executor || j.data.claim_session !== rec.session) removeClaim(space.name, rec.id);
+  const { args, out } = ctx;
+  const { spaces, area } = listScope(args);
+  const rows = [];
+  for (const space of spaces) {
+    if (!args.flags.local) refresh(space); // best effort: show the latest state; --local reads the checkout as is
+    const all = listJobs(space);
+    // Local claim records the job files no longer back are stale (spec: "Finding things").
+    for (const rec of listClaims(space.name)) {
+      const j = all.find(x => x.id === rec.id);
+      if (!j || j.data.claimed_by !== rec.executor || j.data.claim_session !== rec.session) removeClaim(space.name, rec.id);
+    }
+    const held = all.filter(j => j.claimed && (!area || j.data.area === area)).sort((a, b) => a.data.claimed_at.localeCompare(b.data.claimed_at));
+    rows.push(...held.map(j => ({ space: space.name, id: j.id, title: j.data.title, status: j.data.status, holder: j.data.claimed_by,
+      session: j.data.claim_session, since: j.data.claimed_at, last_checkpoint: j.lastCheckpoint() })));
   }
-  const rows = held.map(j => ({ id: j.id, title: j.data.title, status: j.data.status, holder: j.data.claimed_by,
-    session: j.data.claim_session, since: j.data.claimed_at, last_checkpoint: j.lastCheckpoint() }));
   out.set('claims', rows);
   if (!rows.length) out.line('No job is claimed.');
   for (const r of rows) {

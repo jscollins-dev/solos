@@ -1,4 +1,4 @@
-// solos job new --area <area> "<title>": allocate the next id and create the job from the template.
+// solos job new <space>/<area> "<title>" (or --area <area> inside a space): allocate the next id and create the job.
 import fs from 'node:fs';
 import path from 'node:path';
 import { transact } from '../lib/txn.mjs';
@@ -10,16 +10,19 @@ import { newSession, writeClaim } from '../lib/claims.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new --area <area> "<title>" [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--next "..."] [--start]',
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--priority 1-3] [--review] [--next "..."] [--start]',
   booleans: ['start', 'review'],
 };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
-  const title = args._.join(' ').trim();
-  const f = args.flags;
+  const f = { ...args.flags };
+  let words = args._;
+  const scope = (words[0] || '').match(/^([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)$/);
+  if (scope && scope[1] === space.name) { if (f.area && f.area !== scope[2]) usage(`Two areas given: ${scope[2]} and ${f.area}.`, meta.usage); f.area = scope[2]; words = words.slice(1); }
+  const title = words.join(' ').trim();
   if (!title) usage('A job needs a title.', meta.usage);
-  if (!f.area) usage('A job needs an area.', `--area one of: ${space.areas.join(', ')}`);
+  if (!f.area) usage('A job needs an area.', `solos job new ${space.name}/<area> "<title>", with an area of: ${space.areas.join(', ')}`);
   space.assertArea(f.area);
   const priority = String(f.priority || 2);
   if (!['1', '2', '3'].includes(priority)) usage('Priority is 1, 2 or 3.');

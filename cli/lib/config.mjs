@@ -37,14 +37,53 @@ export function findSpace(name, cwd = process.cwd()) {
     if (!fs.existsSync(path.join(s.path, 'space.json'))) refuse(`Space "${name}" is not checked out at ${s.path}.`, 'Run `solos setup`.');
     return new Space(s.path);
   }
+  const here = spaceUp(cwd);
+  if (here) return here;
+  refuse('Not inside a SOLOS space.', 'cd into a space checkout, or pass --space <name>.', 2);
+}
+
+// The space whose checkout holds this folder, or null.
+export function spaceUp(cwd = process.cwd()) {
   let d = path.resolve(cwd);
   for (;;) {
     if (fs.existsSync(path.join(d, 'space.json'))) return new Space(d);
     const up = path.dirname(d);
-    if (up === d) break;
+    if (up === d) return null;
     d = up;
   }
-  refuse('Not inside a SOLOS space.', 'cd into a space checkout, or pass --space <name>.', 2);
+}
+
+// Connected spaces checked out on this machine.
+export function checkedOutSpaces(config = configPath({ required: false })) {
+  if (!config) return [];
+  return loadSpaces(config).filter(s => s.path && fs.existsSync(path.join(s.path, 'space.json'))).map(s => new Space(s.path));
+}
+
+// A job or scope named in an argument: "B12" (by the space's job prefix), "bakery/B12" or "bakery/marketing" (by name).
+// Returns the space, or null when the argument names none (it may be plain text).
+export function spaceForRef(a) {
+  if (typeof a !== 'string') return null;
+  const named = a.match(/^([a-z][a-z0-9-]*)\/\S+$/);
+  if (named) {
+    const config = configPath({ required: false });
+    return config && loadSpaces(config).some(s => s.name === named[1]) ? findSpace(named[1]) : null;
+  }
+  const id = a.match(/^([A-Za-z]+)\d+$/);
+  if (id) return checkedOutSpaces().find(s => s.prefix === id[1].toUpperCase()) || null;
+  return null;
+}
+
+// Which space a command acts on: --space, then a job or scope in its first argument, then the folder it runs in,
+// then the only space checked out here. Lets commands that name a job run from any folder.
+export function resolveSpace(flag, args = [], cwd = process.cwd()) {
+  if (flag) return findSpace(flag, cwd);
+  const byRef = spaceForRef(args[0]);
+  if (byRef) return byRef;
+  const here = spaceUp(cwd);
+  if (here) return here;
+  const all = checkedOutSpaces();
+  if (all.length === 1) return all[0];
+  refuse('Which space?', `Name a job (for example ${all[0]?.prefix || 'B'}12), a scope (${all.map(s => s.name).join(', ') || 'space'} or <space>/<area>), or pass --space <name>.`, 2);
 }
 
 export function executor() {
@@ -75,3 +114,21 @@ export function stamp() {
 }
 
 export const nowIso = () => process.env.SOLOS_NOW || new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+// What a listing command covers: "bakery" or "bakery/marketing" as its first argument, else --space, else the folder's
+// space, else every space checked out here. Returns { spaces, area }.
+export function listScope(args, cwd = process.cwd()) {
+  const a = args._[0];
+  if (typeof a === 'string') {
+    const [name, area] = a.split('/');
+    const space = findSpace(name, cwd);
+    if (area) space.assertArea(area);
+    return { spaces: [space], area: area || null };
+  }
+  if (args.flags.space) return { spaces: [findSpace(args.flags.space, cwd)], area: null };
+  const here = spaceUp(cwd);
+  if (here) return { spaces: [here], area: null };
+  const all = checkedOutSpaces();
+  if (!all.length) refuse('No spaces are checked out here.', 'Run `solos setup`.');
+  return { spaces: all, area: null };
+}
