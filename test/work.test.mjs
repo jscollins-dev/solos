@@ -165,3 +165,12 @@ test('goals from an editor; return --model switches model; approve closes the jo
   assert.ok(rex.calls().slice(before).some(c => c.includes('close') && c.includes('window:old')));
   w.cleanup();
 });
+
+test('the owner is pointed at job work, and told plainly when start claims a job for them', () => {
+  const { w, o } = setup();
+  const r = o.run(['job', 'new', '--area', 'development', 'Owner job']);
+  assert.ok(r.json.next.some(n => n.includes('solos job work')) && !r.json.next.some(n => n.startsWith('solos start')));
+  const s = o.run(['start', r.json.id]);
+  assert.equal(s.code, 0); assert.equal(s.json.owner_claim, true);
+  w.cleanup();
+});

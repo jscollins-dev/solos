@@ -66,5 +66,6 @@ export async function run(ctx) {
   out.line(`Created ${space.name}/${id}: ${title}${f.start ? ' (claimed by you)' : ''}`);
   out.line(`File: ${path.relative(space.root, file)}`);
   if (f.start) out.next(`solos context ${id}`, `solos checkpoint ${id} "<what happened>"`);
-  else out.next(goal ? `solos job work ${id} to start an agent on it` : `solos job edit ${id} --goal to write the goal`, `solos start ${id} to claim it yourself`);
+  else if (space.isOwner(exec)) out.next(...(goal ? [] : [`solos job edit ${id} --goal   (write the brief)`]), `solos job work ${id}   (start an agent on it)`);
+  else out.next(`solos start ${id}`);
 }
