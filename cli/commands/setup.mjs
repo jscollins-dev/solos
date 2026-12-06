@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { loadSpaces } from '../lib/config.mjs';
+import { loadSpaces, spaceAllows } from '../lib/config.mjs';
 import { git } from '../lib/git.mjs';
 import { loadPublic } from '../lib/leaks.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
@@ -53,8 +53,7 @@ export async function run(ctx) {
   if (key && !fs.existsSync(key + '.pub')) refuse(`No public key at ${key}.pub.`, 'Make one with ssh-keygen -t ed25519 -f <path>.');
   const repos = [config];
   for (const s of loadSpaces(config)) {
-    // A space may list the executors allowed on it; others never get a checkout (the never-mix rule).
-    if (Array.isArray(s.executors) && !s.executors.includes(exec) && !s.executors.includes(exec.split('@')[0])) {
+    if (!spaceAllows(s, exec)) { // the never-mix rule
       out.line(`- ${s.name}: skipped, ${exec} is not listed for this space`); continue;
     }
     if (!fs.existsSync(path.join(s.path, 'space.json'))) {

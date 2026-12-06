@@ -27,6 +27,9 @@ export function loadSpaces(config = configPath()) {
   return (j.spaces || []).map(s => ({ ...s, path: s.path?.replace(/^~(?=\/|$)/, os.homedir()) }));
 }
 
+// A space may list the executors allowed on it (by full name or user); others never get a checkout.
+export const spaceAllows = (s, exec) => !Array.isArray(s.executors) || !exec || s.executors.includes(exec) || s.executors.includes(exec.split('@')[0]);
+
 export function findSpace(name, cwd = process.cwd()) {
   if (name) {
     const s = loadSpaces().find(x => x.name === name);

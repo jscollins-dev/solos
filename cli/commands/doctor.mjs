@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { configPath, loadSpaces } from '../lib/config.mjs';
+import { configPath, loadSpaces, spaceAllows } from '../lib/config.mjs';
 import { git } from '../lib/git.mjs';
 import { readFreeze } from '../lib/freeze.mjs';
 import { Space } from '../lib/space.mjs';
@@ -29,6 +29,7 @@ export async function run(ctx) {
     else if (exec && fz.executors?.[exec]) add('warn', `${exec} is frozen`, fz.executors[exec].why);
     else add('ok', 'not frozen');
     for (const s of loadSpaces(config)) {
+      if (!spaceAllows(s, exec)) { add('ok', `space ${s.name}: not for ${exec}`); continue; }
       if (!fs.existsSync(path.join(s.path, 'space.json'))) { add('fail', `space ${s.name}`, `not checked out at ${s.path}; run solos setup`); continue; }
       const sp = new Space(s.path);
       const hp = git(s.path, ['config', 'core.hooksPath'], { allowFail: true });
@@ -40,9 +41,9 @@ export async function run(ctx) {
       if (exec) add(sp.isOwner(exec) || sp.executors[exec] ? 'ok' : 'warn', `space ${s.name}: ${exec} listed in executors.json`, sp.isOwner(exec) || sp.executors[exec] ? '' : 'it cannot claim jobs here');
     }
   }
-  const ahead = git(coreRoot, ['fetch', '--quiet'], { allowFail: true }) === null ? null : Number(git(coreRoot, ['rev-list', '--count', 'HEAD..@{u}'], { allowFail: true }) ?? 0);
-  if (ahead === null) add('warn', 'core updates', 'could not reach the core remote');
-  else add(ahead ? 'warn' : 'ok', 'core up to date', ahead ? `${ahead} newer commit(s) on the remote; run solos update` : '');
+  const behind = coreBehind();
+  if (behind === null) add('warn', 'core updates', 'could not reach the core remote');
+  else add(behind ? 'warn' : 'ok', 'core up to date', behind ? `the remote has newer commits; ${writable(coreRoot) ? 'run solos update' : `ask the owner of ${coreRoot} to run solos update`}` : '');
   add(onPath('gitleaks') ? 'ok' : 'warn', 'gitleaks', onPath('gitleaks') ? '' : 'not installed; the built-in secret scan still runs');
 
   ctx.out.set('checks', checks);
@@ -52,3 +53,17 @@ export async function run(ctx) {
     ctx.out.set('ok', false).next('fix the FAIL lines, usually with `solos setup`');
   } else ctx.out.next('solos jobs --open', 'solos next');
 }
+
+// Whether the core checkout is behind its remote. On a shared box the core belongs to the admin, so an executor
+// cannot fetch into it: fall back to asking the remote for its tip without writing anything.
+function coreBehind() {
+  const g = a => git(coreRoot, ['-c', `safe.directory=${coreRoot}`, ...a], { allowFail: true });
+  if (writable(coreRoot) && g(['fetch', '--quiet']) !== null) return Number(g(['rev-list', '--count', 'HEAD..@{u}']) ?? 0) > 0;
+  const up = g(['rev-parse', '--abbrev-ref', '@{u}']);
+  if (!up) return null;
+  const [remote, ...rest] = up.split('/');
+  const tip = g(['ls-remote', remote, `refs/heads/${rest.join('/')}`])?.split(/\s/)[0];
+  if (!tip) return null;
+  return g(['merge-base', '--is-ancestor', tip, 'HEAD']) === null; // unknown or not contained: newer on the remote
+}
+function writable(dir) { try { fs.accessSync(path.join(dir, '.git'), fs.constants.W_OK); return true; } catch { return false; } }

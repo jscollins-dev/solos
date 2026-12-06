@@ -51,5 +51,8 @@ test('setup skips spaces that do not list this executor, and keeps going when a 
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.ok(fs.existsSync(path.join(base, 'test', 'space.json')));
   assert.ok(!fs.existsSync(path.join(base, 'private')), 'a space not listing the executor is never cloned');
+  const d = solos(['doctor'], { cwd: w.root, env: { ...env, SOLOS_CONFIG: cfg, SOLOS_EXECUTOR: 'alpha@m1' } });
+  const priv = JSON.parse(d.stdout).checks.filter(c => c.what.startsWith('space private'));
+  assert.deepEqual(priv.map(c => [c.level, c.what]), [['ok', 'space private: not for alpha@m1']]);
   w.cleanup();
 });
