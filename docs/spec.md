@@ -137,6 +137,8 @@ Status transitions (anything else is refused):
 | open, in-progress, waiting, blocked, review | dropped | `job drop` |
 | done, dropped | open | `job reopen` (owner) |
 
+`job return` sends the job back reserved for its holder (`claim_session: handoff`), so the holder's next `solos start`, or the owner's `solos job work`, takes it up with a fresh session. Done and dropped jobs are not edited; the owner reopens them first.
+
 Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
 
 ### `freeze.json` (config root)
@@ -166,6 +168,8 @@ Via: solos
 Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`.
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
+
+No commit in a space carries a `Co-Authored-By` line for an AI agent: the author and the `Executor` trailer already say who did the work. The commit-msg hook refuses one, for every executor including the owner.
 
 ## Pushing
 

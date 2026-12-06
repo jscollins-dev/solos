@@ -1,6 +1,7 @@
 // solos job return <id> "<what to fix>": the owner sends a job in review back to its holder.
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
+import { nowIso } from '../lib/config.mjs';
 
 export const meta = { name: 'job return', summary: 'Owner: sends a job in review back with what to fix.', usage: 'solos job return <id> "<what to fix>"' };
 
@@ -13,12 +14,14 @@ export async function run(ctx) {
     apply: job => {
       const d = job.data;
       if (d.status !== 'review') refuse(`${d.id} is ${d.status}, not in review.`, 'solos jobs --status review');
-      job.set('status', 'in-progress').set('next', fix).append(exec, 'returned', fix).touch();
+      // The holder's old session may be gone or idle, so the job goes back as a reservation for the holder:
+      // its next solos start (or solos job work) takes it up with a fresh session and sees this note.
+      job.set('status', 'in-progress').set('next', fix).append(exec, 'returned', fix).claim(d.claimed_by, 'handoff', nowIso()).touch();
       return { files: [job.save()], event: 'returned', text: fix };
     },
   });
   const d = job.data;
   out.set('id', d.id).set('status', d.status).set('holder', d.claimed_by).set('pushed', pushed);
   out.line(`Returned ${space.name}/${d.id} to ${d.claimed_by}: ${fix}`);
-  out.next('solos jobs --status review', `solos who`);
+  out.next(`solos job work ${d.id}   (starts ${d.claimed_by} on it again)`, `or ${d.claimed_by} runs: solos start ${d.id}`, 'solos jobs --status review');
 }

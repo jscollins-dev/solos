@@ -11,11 +11,15 @@ import { spaceAt, hookExecutor, exempt, refuseHook } from '../cli/lib/guard.mjs'
 const cwd = process.cwd();
 const space = spaceAt(cwd);
 const exec = hookExecutor();
-if (!space || exempt(space, exec)) process.exit(0);
+if (!space) process.exit(0);
+const msg = fs.readFileSync(process.argv[2], 'utf8').split('\n').filter(l => !l.startsWith('#')).join('\n');
+// The Executor trailer and the commit author say who did the work, so agents add no co-author lines. Applies to everyone.
+const AI = /^co-authored-by:.*(claude|anthropic|openai|chatgpt|codex|copilot|gemini|cursor)/im;
+if (AI.test(msg)) refuseHook(['The message has a Co-Authored-By line for an AI agent.'], 'Remove it; the commit author already says which executor did the work.');
+if (exempt(space, exec)) process.exit(0);
 // Merge commits from a plain `git pull` carry no job of their own.
 if (fs.existsSync(path.join(git(cwd, ['rev-parse', '--git-dir']), 'MERGE_HEAD'))) process.exit(0);
 
-const msg = fs.readFileSync(process.argv[2], 'utf8').split('\n').filter(l => !l.startsWith('#')).join('\n');
 const id = parseTrailers(msg).job;
 const how = `Run \`solos start <id>\` first and end the message with a \`Job: <id>\` trailer, or record progress with \`solos checkpoint <id> "..."\`.`;
 if (!id || id === 'none') refuseHook(['The commit message has no `Job: <id>` trailer.'], how);

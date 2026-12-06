@@ -95,6 +95,8 @@ test('commit-msg refuses a commit without a Job trailer or claim, and accepts on
   assert.notEqual(r.code, 0); assert.match(r.stderr, /holds no claim on/);
   assert.equal(a.run(['start', id]).code, 0);
   a.git('add', 'docs/guide.md');
+  r = gitAs(a, ['commit', '-m', `Add guide\n\nJob: ${id}\nCo-Authored-By: Claude Opus <noreply@anthropic.com>`]);
+  assert.notEqual(r.code, 0); assert.match(r.stderr, /Co-Authored-By line for an AI agent/);
   r = gitAs(a, ['commit', '-m', `Add guide\n\nJob: ${id}`]);
   assert.equal(r.code, 0, r.stderr);
   w.cleanup();

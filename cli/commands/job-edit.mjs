@@ -34,6 +34,7 @@ export async function run(ctx) {
     needsPush: 'status' in f,
     apply: job => {
       const d = job.data; const id = d.id;
+      if (d.status === 'done' || d.status === 'dropped') refuse(`${id} is ${d.status}; finished jobs are not edited.`, `${space.owner} can reopen it first: solos job reopen ${id} "<why>".`);
       const unclaimedOpen = !job.claimed && d.status === 'open';
       if (!(unclaimedOpen && space.canClaim(exec, d.area))) assertHolderOrOwner(space, job, exec, 'edit it');
       // Turning review off would let a worker skip the owner's check.

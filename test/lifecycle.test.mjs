@@ -84,13 +84,18 @@ test('review: done submits, the owner returns, then approves', () => {
   ok(r); assert.equal(r.json.status, 'in-progress'); assert.equal(r.json.holder, 'alpha@m1');
   let text = o.read(`areas/development/jobs/${path.basename(o.git('ls-files', `*/${id}-*.md`))}`);
   assert.match(text, /^next: Fix the footer$/m); assert.match(text, /owner@m0 \(returned\): Fix the footer/);
+  assert.match(text, /^claim_session: handoff$/m, 'a returned job is reserved for its holder');
   a.git('pull', '-q');
+  ok(a.run(['start', id]));
+  checkpoint(a, id, 'fixed the footer');
   r = a.run(['job', 'done', id, 'Footer fixed']);
   ok(r); assert.equal(r.json.status, 'review');
   o.git('pull', '-q');
   r = o.run(['job', 'approve', id]);
   ok(r); assert.equal(r.json.status, 'done'); assert.match(r.json.path, /jobs\/done\//);
   assert.match(o.git('log', '-1', '--format=%B'), /Event: approved/);
+  r = o.run(['job', 'edit', id, '--goal', 'Late change']);
+  assert.equal(r.code, 1); assert.match(r.json.error, /finished jobs are not edited/);
   w.cleanup();
 });
 
