@@ -2,7 +2,7 @@
 import { jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
 import { oneLine } from '../lib/frontmatter.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
-import { changeJob, setSection, moveJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
+import { changeJob, setSection, moveJob, assertHolderOrOwner, assertNotAwaitingAnswer } from '../lib/lifecycle.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
 import { editText } from '../lib/editor.mjs';
 import { getSection } from '../lib/lifecycle.mjs';
@@ -44,6 +44,7 @@ export async function run(ctx) {
       if (!(unclaimedOpen && space.canClaim(exec, d.area))) assertHolderOrOwner(space, job, exec, 'edit it');
       // Turning review off would let a worker skip the owner's check.
       if (f['no-review']) space.assertOwner(exec, 'turn review off');
+      if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
       const changed = [];
       if ('status' in f && f.status !== d.status) { checkStatus(id, d.status, f.status); job.set('status', f.status); changed.push('status'); }
       const waits = ['waiting', 'blocked'].includes(d.status);

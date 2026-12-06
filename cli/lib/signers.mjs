@@ -14,6 +14,9 @@
 //      frontmatter only if its signer held that job, holds its parent, or is claiming a job nobody held;
 //   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
 //      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
+//   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
+//      for the owner; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
+//      only by such an answer, or once its history has an answer after its last question (solos resume).
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +25,7 @@ import { git } from './git.mjs';
 import { parseTrailers } from './events.mjs';
 import { parse } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
+import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -105,6 +109,15 @@ export function checkCommits(space, range) {
         const before = c.st === 'A' ? null : front(`${parent}:${c.from}`);
         const after = c.st === 'D' ? null : front(`${sha}:${c.to}`);
         const same = before && after && JSON.stringify(before) === JSON.stringify(after);
+        // Rule 8: answers come from whoever was asked; a job waiting on someone does not move on without one.
+        const beforeText = c.st === 'A' ? '' : show(`${parent}:${c.from}`);
+        const afterText = c.st === 'D' ? '' : show(`${sha}:${c.to}`);
+        const answerer = viaSolos && t.event === 'answered' && (relayOk || before?.waiting_on === principal);
+        if (historyLines(afterText, 'answer').length > historyLines(beforeText, 'answer').length && !answerer)
+          add(`adds an answer to ${c.to}, but only ${before?.waiting_on && before.waiting_on !== 'none' ? before.waiting_on : space.owner} (or a relay for ${space.owner}) answers it`);
+        if (waitsOnPerson(space, before) && before.waiting_on !== principal && after && !answerer
+          && (after.status !== before.status || after.waiting_on !== before.waiting_on) && !answeredSinceQuestion(afterText))
+          add(`moves ${c.to} on while it waits on ${before.waiting_on}, with no answer`);
         // Rule 5: hand commits only edit job bodies.
         if (!viaSolos) {
           if (c.st === 'A' || c.st === 'C') add(`adds job file ${c.to} by hand; \`solos job new\` creates jobs`);

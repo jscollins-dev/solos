@@ -2,7 +2,7 @@
 import { listJobs, assertTransition, OPEN_STATUSES } from '../lib/jobs.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { removeClaim } from '../lib/claims.mjs';
-import { changeJob, assertHolderOrOwner, hasCheckpointSinceClaim } from '../lib/lifecycle.mjs';
+import { changeJob, assertHolderOrOwner, assertNotAwaitingAnswer, hasCheckpointSinceClaim } from '../lib/lifecycle.mjs';
 import { assertCommitted } from '../lib/session.mjs';
 import { normalizeId } from '../lib/jobs.mjs';
 import { supervisor } from '../lib/route.mjs';
@@ -19,6 +19,7 @@ export async function run(ctx) {
     apply: job => {
       const d = job.data;
       assertHolderOrOwner(space, job, exec, 'finish it');
+      assertNotAwaitingAnswer(space, job, exec, 'finish it');
       if (d.status === 'review') refuse(`${d.id} is already waiting for review.`, `${space.owner} runs solos job approve ${d.id} or solos job return ${d.id} "<fix>".`);
       if (!owner && !hasCheckpointSinceClaim(space, job))
         refuse(`You have no checkpoint on ${d.id} since you claimed it.`, `solos checkpoint ${d.id} "<what was done>", then run job done again.`);

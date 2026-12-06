@@ -2,6 +2,7 @@
 // Reserves the job for the executor (as a handoff does), then starts the executor from its launch entry in
 // executors.json with one prompt, in a Rex tab on the executor's machine, as its own user, in its own checkout.
 // The agent's `solos start` turns the reservation into its claim. Without Rex, prints the command to run.
+// An executor with no launch entry works unwatched, so its jobs get review (the owner approves) unless --no-review.
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { findJob, listJobs, OPEN_STATUSES } from '../lib/jobs.mjs';
@@ -14,9 +15,9 @@ import { assertModelChoice, launchModel } from '../lib/models.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
 
 export const meta = {
-  name: 'job work', booleans: ['headless', 'no-rex', 'expensive'],
+  name: 'job work', booleans: ['headless', 'no-rex', 'expensive', 'no-review'],
   summary: 'Owner: reserves a job for an executor and starts it there, in a Rex tab when Rex is available.',
-  usage: 'solos job work <id> [--by <executor>] [--model m [--expensive]] [--headless] [--no-rex]',
+  usage: 'solos job work <id> [--by <executor>] [--model m [--expensive]] [--headless] [--no-rex] [--no-review]',
 };
 
 export async function run(ctx) {
@@ -54,6 +55,7 @@ export async function run(ctx) {
       if (model) job.set('model', model);
       const using = model || (d.model && d.model !== 'none' ? d.model : entry.model);
       const text = `for ${by}${using ? ` (${using})` : ''}`;
+      if (!hasLaunch(entry) && d.review === 'none' && !args.flags['no-review']) job.set('review', space.owner);
       job.append(me, 'reserved', text).claim(by, 'handoff', nowIso()).touch();
       return { job, files: [job.save()], message: message('reserved', { id: d.id, area: d.area, space: space.name, executor: me, for: by }, text) };
     },
@@ -62,7 +64,8 @@ export async function run(ctx) {
     await changeJob(ctx, idArg, { apply: j => { j.set('model', model).touch(); return { files: [j.save()], event: 'edited', text: `model ${model}` }; } });
   const job = result.job; const id = job.id;
   out.set('id', id).set('by', by).set('pushed', pushed);
-  out.line(`${space.name}/${id} is reserved for ${by}.`);
+  out.set('review', job.data.review);
+  out.line(`${space.name}/${id} is reserved for ${by}.${job.data.review !== 'none' ? ` ${job.data.review} reviews it before it is done.` : ''}`);
 
   startExecutor(ctx, space, id, by, { mode, noRex: !!args.flags['no-rex'] });
 }

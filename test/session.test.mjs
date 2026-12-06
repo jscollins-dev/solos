@@ -233,3 +233,26 @@ test('offline, a job not in the local copy says the remote cannot be reached', (
   assert.match(r.stdout + (r.stderr || ''), /as of your last pull, and GitHub cannot be reached/);
   void o; w.cleanup();
 });
+
+test('job work gives review to a job for an executor with no launch entry; the owner\'s inbox lists relayed answers once', () => {
+  const w = world(); const o = w.machine('owner'); const a = w.machine('alpha@m1');
+  const ok = r => { assert.equal(r.code, 0, r.stdout + (r.stderr || '')); return r.json; };
+  const ex = JSON.parse(fs.readFileSync(path.join(o.space, 'executors.json'), 'utf8'));
+  for (const e of Object.values(ex.executors)) { delete e.interactive; delete e.headless; }
+  fs.writeFileSync(path.join(o.space, 'executors.json'), JSON.stringify(ex, null, 2) + '\n');
+  const sj = JSON.parse(fs.readFileSync(path.join(o.space, 'space.json'), 'utf8')); sj.relays = ['alpha@m1'];
+  fs.writeFileSync(path.join(o.space, 'space.json'), JSON.stringify(sj, null, 2) + '\n');
+  o.git('add', '-A'); o.git('commit', '-q', '-m', 'Set up'); o.git('push', '-q');
+  const id = ok(o.run(['job', 'new', '--area', 'development', 'Unwatched'])).id;
+  assert.equal(ok(o.run(['job', 'work', id, '--by', 'alpha@m1'])).review, 'owner');
+  a.git('pull', '-q');
+  ok(a.run(['start', id])); ok(a.run(['ask', id, 'Which?']));
+  ok(a.run(['job', 'answer', id, 'This one', '--relayed-from', 'owner']));
+  const first = ok(o.run(['inbox']));
+  assert.deepEqual(first.relayed.map(r => [r.id, r.by]), [[id, 'alpha@m1']]);
+  assert.match(first.relayed[0].text, /This one/);
+  assert.deepEqual(ok(o.run(['inbox'])).relayed, [], 'shown once, then counted as seen');
+  ok(a.run(['start', id])); ok(a.run(['checkpoint', id, 'Did it']));
+  assert.equal(ok(a.run(['job', 'done', id, 'Done'])).status, 'review');
+  w.cleanup();
+});

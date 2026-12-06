@@ -1,5 +1,6 @@
 // Shared by the job lifecycle and reading commands: who may change a job, body sections,
 // moving job files, the change-and-push wrapper, and reading solos events from git history.
+import { waitsOnPerson } from './route.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { transact } from './txn.mjs';
@@ -13,6 +14,14 @@ export function assertHolderOrOwner(space, job, exec, what) {
   const d = job.data;
   if (job.claimed) refuse(`${d.id} is held by ${d.claimed_by}; only the holder or ${space.owner} can ${what}.`, `Leave a note instead: solos note ${d.id} "..."`);
   refuse(`${d.id} is not claimed; only ${space.owner} can ${what}.`, `Claim it first (solos start ${d.id}) if it is open, or ask ${space.owner}.`);
+}
+
+// A job waiting on someone else's answer moves on only through that answer (job answer, or resume after it).
+export function assertNotAwaitingAnswer(space, job, exec, what) {
+  const d = job.data;
+  if (space.isOwner(exec) || !waitsOnPerson(space, d) || d.waiting_on === exec) return;
+  refuse(`${d.id} is ${d.status} on ${d.waiting_on}; only their answer moves it on, so you cannot ${what} now.`,
+    `Wait for the answer; meanwhile solos checkpoint or solos note, or solos end ${d.id} to stop.`);
 }
 
 // Text of a `## <name>` section, up to the next `## ` heading.

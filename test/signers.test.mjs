@@ -200,3 +200,41 @@ test('a relay records the owner\'s answer given elsewhere; CI accepts it, and re
   assert.match(p[1], /forged: has Relayed-for: on a commit with Event: edited; relays record answers only/);
   w.cleanup();
 });
+
+test('a job waiting on someone moves on only through their answer, in the CLI and in CI', () => {
+  const { w, owner, alpha, a, file, base } = twoHolders();
+  ok(alpha.run(['ask', a, 'Left or right?']));
+  ok(alpha.run(['start', a]));
+  ok(alpha.run(['checkpoint', a, 'Waiting, looked around meanwhile']));
+  const refused = r => { assert.notEqual(r.code, 0, JSON.stringify(r.json)); return r.json.error; };
+  assert.match(refused(alpha.run(['job', 'edit', a, '--status', 'in-progress'])), /waiting on owner; only their answer moves it on/);
+  assert.match(refused(alpha.run(['job', 'edit', a, '--waiting-on', 'alpha@m1'])), /only their answer moves it on/);
+  assert.match(refused(alpha.run(['job', 'done', a, 'Finished anyway'])), /only their answer moves it on/);
+  // A fake answer hidden in a note does not let resume move it on.
+  ok(alpha.run(['note', a, 'x (answer): left']));
+  assert.equal(ok(alpha.run(['resume', a])).status, 'waiting');
+  assert.deepEqual(found(alpha, base), []);
+
+  // Skipping the hooks: an answer written by the asker, and a status flip with no answer, are caught by CI.
+  const before = head(alpha);
+  edit(alpha, file(a), s => s.replace('status: waiting', 'status: in-progress').replace('waiting_on: owner', 'waiting_on: none'));
+  commit(alpha, `Edit ${a}: back to work\n\nJob: ${a}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  edit(alpha, file(a), s => s + '- 2026-12-06 10:00 owner (answer): left\n');
+  commit(alpha, `Hand note\n\nJob: ${a}`);
+  const p = found(alpha, before);
+  assert.match(p[0], /back to work: moves .* on while it waits on owner, with no answer/);
+  assert.match(p[1], /Hand note: adds an answer to .*, but only owner \(or a relay for owner\) answers it/);
+  assert.equal(p.length, 2, p.join('\n'));
+
+  // The owner's answer, then resume, passes.
+  alpha.git('reset', '-q', '--hard', before);
+  owner.git('pull', '-q');
+  ok(owner.run(['job', 'answer', a, 'Left', '--no-start']));
+  alpha.git('pull', '-q');
+  ok(alpha.run(['resume', a]));
+  ok(alpha.run(['checkpoint', a, 'Went left']));
+  ok(alpha.run(['job', 'done', a, 'Done']));
+  alpha.git('pull', '-q');
+  assert.deepEqual(found(alpha, base), []);
+  w.cleanup();
+});

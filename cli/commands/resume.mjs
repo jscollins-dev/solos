@@ -5,6 +5,7 @@ import { message } from '../lib/events.mjs';
 import { findJob } from '../lib/jobs.mjs';
 import { git } from '../lib/git.mjs';
 import { refuse, SolosError } from '../lib/errors.mjs';
+import { historyLines } from '../lib/route.mjs';
 import { idAndText, refresh, refuseHeld, linesSince, sinceClaim, readClaim, writeClaim, claimJob } from '../lib/session.mjs';
 
 export const meta = { name: 'resume', summary: 'Shows a job you hold and picks it back up.', usage: 'solos resume [<id>]' };
@@ -27,7 +28,7 @@ export async function run(ctx) {
     writeClaim(space.name, { id, space: space.name, executor: exec, session: d.claim_session, claimed_at: d.claimed_at });
 
   let resumed = false; let warning = null;
-  if (WAITING.includes(d.status) && linesSince(space, job, v => WAITING.includes(v.status)).some(l => / \(answer\): /.test(l))) {
+  if (WAITING.includes(d.status) && linesSince(space, job, v => WAITING.includes(v.status)).some(l => historyLines(l, 'answer').length > 0)) {
     try {
       const r = await transact(space, {
         needsPush: true,

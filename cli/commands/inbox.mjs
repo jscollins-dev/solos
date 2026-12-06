@@ -6,6 +6,20 @@ import { listScope } from '../lib/config.mjs';
 import { refresh } from '../lib/session.mjs';
 import { Space } from '../lib/space.mjs';
 import { isFor } from '../lib/route.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { git } from '../lib/git.mjs';
+import { stateDir } from '../lib/config.mjs';
+import { parseTrailers } from '../lib/events.mjs';
+
+// Answers relays recorded for the owner since the owner last ran inbox, from the commits (Relayed-for:), so a
+// misquote is seen. The last-seen time is kept per space in the owner's state folder.
+function relayedSince(space, seen) {
+  const log = git(space.root, ['log', ...(seen ? [`--since=${seen}`] : ['-n', '50']), '--format=%cI%x1f%B%x1e'], { allowFail: true }) || '';
+  return log.split('\x1e').map(r => r.trim()).filter(Boolean).map(r => { const [at, body] = r.split('\x1f'); return { at, body, t: parseTrailers(body) }; })
+    .filter(c => c.t.relayedFor && (!seen || new Date(c.at) > new Date(seen)))
+    .map(c => ({ space: space.name, id: c.t.job, by: c.t.executor, at: c.at, text: c.body.split('\n')[0].replace(/^Answer \S+: /, '') }));
+}
 
 export const meta = {
   name: 'inbox', summary: 'Shows what waits for you: questions to answer, reviews to decide, jobs reserved for you.',
@@ -18,10 +32,14 @@ export async function run(ctx) {
   const { args, out } = ctx;
   const who = typeof args.flags.for === 'string' ? args.flags.for : ctx.executor;
   const { spaces, area } = listScope(args);
-  const items = []; const holding = [];
+  const items = []; const holding = []; const relayed = [];
+  const seenFile = path.join(stateDir(), 'relayed-seen.json');
+  const seen = fs.existsSync(seenFile) ? JSON.parse(fs.readFileSync(seenFile, 'utf8')) : {};
+  const mine = who === ctx.executor; let seenNow = false;
   for (let space of spaces) {
     if (!args.flags.local) refresh(space);
     space = new Space(space.root);
+    if (space.isOwner(who)) { relayed.push(...relayedSince(space, seen[space.name])); if (mine) { seen[space.name] = new Date().toISOString(); seenNow = true; } }
     for (const j of listJobs(space)) {
       const d = j.data;
       if (area && d.area !== area) continue;
@@ -36,7 +54,8 @@ export async function run(ctx) {
         holding.push({ space: space.name, id: d.id, title: d.title, status: d.status, since: d.claimed_at, next: d.next, act: `solos resume ${d.id}` });
     }
   }
-  out.set('for', who).set('items', items).set('holding', holding);
+  if (seenNow) { fs.mkdirSync(path.dirname(seenFile), { recursive: true }); fs.writeFileSync(seenFile, JSON.stringify(seen, null, 2) + '\n'); }
+  out.set('for', who).set('items', items).set('holding', holding).set('relayed', relayed);
   if (!items.length) out.line(`Nothing waits for ${who}.`);
   const label = { question: 'Question', review: 'Review', start: 'Start' };
   for (const i of items) {
@@ -44,6 +63,8 @@ export async function run(ctx) {
     if (i.text) out.line(`          ${i.text}`);
     out.line(`          ${i.act}`);
   }
+  if (relayed.length) out.line().line('Answers relayed for you since you last looked (check they are what you said):');
+  for (const r of relayed) out.line(`Relayed   ${r.id.padEnd(7)} by ${r.by}, ${r.at.slice(0, 16).replace('T', ' ')}: ${r.text}`);
   // Held jobs are not waiting on anyone; they are listed so an agent that lost its session can find its way back.
   if (holding.length) out.line().line(`${who === ctx.executor ? 'You hold' : `${who} holds`}:`);
   for (const h of holding) out.line(`Holding   ${h.id.padEnd(7)} ${h.title}`).line(`          ${h.act}`);

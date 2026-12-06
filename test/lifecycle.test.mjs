@@ -13,8 +13,8 @@ test('edit: valid and invalid status changes, waiting_on rule', () => {
   const id = newJob(a, 'Edit me', '--start');
   let r = a.run(['job', 'edit', id, '--status', 'waiting']);
   assert.equal(r.code, 1); assert.match(r.json.fix, /--waiting-on/);
-  r = a.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'owner']);
-  ok(r); assert.equal(r.json.job.status, 'waiting'); assert.equal(r.json.job.waiting_on, 'owner'); assert.equal(r.json.pushed, true);
+  r = a.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'DNS change']);
+  ok(r); assert.equal(r.json.job.status, 'waiting'); assert.equal(r.json.job.waiting_on, 'DNS change'); assert.equal(r.json.pushed, true);
   assert.match(a.git('log', '-1', '--format=%B'), /Event: edited/);
   r = a.run(['job', 'edit', id, '--status', 'blocked', '--waiting-on', 'x']);
   assert.equal(r.code, 1); assert.match(r.json.error, /cannot go from waiting to blocked/);
@@ -22,6 +22,10 @@ test('edit: valid and invalid status changes, waiting_on rule', () => {
   assert.equal(r.code, 1); assert.match(r.json.fix, /job done/);
   r = a.run(['job', 'edit', id, '--status', 'in-progress']);
   ok(r); assert.equal(r.json.job.waiting_on, 'none');
+  // Waiting on a person (the owner) is different: only their answer moves it on.
+  ok(a.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'owner']));
+  r = a.run(['job', 'edit', id, '--status', 'in-progress']);
+  assert.equal(r.code, 1); assert.match(r.json.error, /only their answer moves it on/);
   r = b.run(['job', 'edit', id, '--next', 'mine now']);
   assert.equal(r.code, 1); assert.match(r.json.error, /held by alpha@m1/);
   r = a.run(['job', 'edit', id, '--no-review']);
