@@ -2,6 +2,7 @@
 import { transact } from './txn.mjs';
 import { message } from './events.mjs';
 import { findJob, normalizeId } from './jobs.mjs';
+import { assertReady } from './deps.mjs';
 import { nowIso } from './config.mjs';
 import { git } from './git.mjs';
 import { parse } from './frontmatter.mjs';
@@ -37,7 +38,8 @@ export async function claimJob(space, exec, idArg) {
       if (!handoff && d.status !== 'open')
         refuse(`${d.id} is ${d.status}, not open.`, d.status === 'done' || d.status === 'dropped' ? `The owner can reopen it: solos job reopen ${d.id} "<why>".` : `solos resume ${d.id} if it is yours, or solos who to see who holds it.`);
       space.assertCanClaim(exec, d.area);
-      if (d.status === 'open') job.set('status', 'in-progress');
+      // Starting work waits for the dependencies; taking up a job already under way (after an ask) does not.
+      if (d.status === 'open') { assertReady(space, job); job.set('status', 'in-progress'); }
       // Taking up your own reservation (after an ask) keeps the original claim time, so 'since the claim' still covers the answer.
       job.claim(exec, session, handoff && d.claimed_at !== 'none' && d.claimed_by === exec ? d.claimed_at : at).touch();
       return { job, files: [job.save()], message: message('claimed', { id: d.id, area: d.area, space: space.name, executor: exec, session }) };

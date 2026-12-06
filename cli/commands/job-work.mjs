@@ -13,6 +13,7 @@ import { refresh } from '../lib/session.mjs';
 import { startExecutor, hasLaunch } from '../lib/launch.mjs';
 import { assertModelChoice, launchModel } from '../lib/models.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
+import { assertReady } from '../lib/deps.mjs';
 
 export const meta = {
   name: 'job work', booleans: ['headless', 'no-rex', 'expensive', 'no-review'],
@@ -27,7 +28,9 @@ export async function run(ctx) {
   space.assertOwner(me, 'start agents on jobs');
   refresh(space);
 
-  const area = findJob(space, idArg).data.area;
+  const first = findJob(space, idArg);
+  if (first.data.status === 'open') assertReady(space, first);
+  const area = first.data.area;
   const by = typeof args.flags.by === 'string' ? args.flags.by : pickExecutor(space, area);
   const entry = space.executors[by];
   if (!entry) refuse(`${by} is not in ${space.name}'s executors.json.`, 'Pass --by with one of: ' + (Object.keys(space.executors).join(', ') || 'none listed'));
@@ -49,6 +52,7 @@ export async function run(ctx) {
       const job = findJob(space, idArg); const d = job.data;
       if (job.claimed) refuse(`${d.id} is held by ${d.claimed_by}.`, d.claimed_by === by ? `It is already working; look for its tab, or it runs solos resume ${d.id}.` : `solos who; the owner can move it with solos job take ${d.id} "<why>".`);
       if (d.status !== 'open') refuse(`${d.id} is ${d.status}, not open.`, `solos job show ${d.id}`);
+      assertReady(space, job); // again after the pull
       const max = Number(entry.max_workers ?? 1);
       const busy = listJobs(space).filter(j => j.data.claimed_by === by && OPEN_STATUSES.includes(j.data.status)).length;
       if (busy >= max) refuse(`${by} already has ${busy} job(s), its max_workers is ${max}.`, `solos who; wait for one to end, or raise max_workers in executors.json.`);

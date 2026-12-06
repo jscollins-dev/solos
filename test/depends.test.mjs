@@ -62,3 +62,46 @@ test('space prefix renames the ids in depends_on too', () => {
   assert.equal(ok(o.run(['job', 'show', 'X' + j3.slice(1)])).job.depends_on, 'X1, X2');
   w.cleanup();
 });
+
+test('ready: next skips jobs whose dependencies are not all done; start refuses them, naming each and its status', () => {
+  const { w, o, a, j1, j2, j3 } = setup();
+  ok(o.run(['job', 'edit', j3, '--priority', '1'])); // the best job, if it were ready
+  const n = ok(a.run(['next']));
+  assert.equal(n.id, j1);
+  const r = a.run(['start', j3]);
+  assert.equal(r.code, 1);
+  assert.match(r.json.error, new RegExp(`${j3} is not ready: it waits on ${j1} \\(in-progress\\), ${j2} \\(open\\)`));
+  assert.match(r.json.fix, /solos jobs --ready/);
+  ok(a.run(['checkpoint', j1, 'Drew it'])); ok(a.run(['job', 'done', j1, 'Designed']));
+  assert.equal(ok(a.run(['next'])).id, j2);
+  ok(a.run(['checkpoint', j2, 'Wrote it'])); ok(a.run(['job', 'done', j2, 'Written']));
+  assert.equal(ok(a.run(['next'])).id, j3, 'ready once both are done');
+  w.cleanup();
+});
+
+test('a dropped dependency is not done: the job is stuck, and start says the owner must edit or reopen', () => {
+  const { w, o, a, j1, j2, j3 } = setup();
+  ok(o.run(['job', 'drop', j1, 'Not needed']));
+  ok(o.run(['job', 'drop', j2, 'Not needed']));
+  a.git('pull', '-q');
+  assert.equal(ok(a.run(['next'])).id, null);
+  const r = a.run(['start', j3]);
+  assert.equal(r.code, 1);
+  assert.match(r.json.error, new RegExp(`${j3} is stuck: it depends on ${j1} \\(dropped\\), ${j2} \\(dropped\\), which will never be done`));
+  assert.match(r.json.fix, new RegExp(`solos job edit ${j3} --depends-on .* or reopens ${j1}, ${j2}`));
+  ok(o.run(['job', 'edit', j3, '--depends-on', 'none']));
+  ok(a.run(['start', j3]));
+  w.cleanup();
+});
+
+test('job work refuses a job that is not ready, and leaves it unreserved', () => {
+  const EXECUTORS = { 'owner@m0': { areas: ['*'], tier: 'build', ship: true, max_workers: 1 }, 'bot@cloud': { areas: ['*'], tier: 'build', ship: false, max_workers: 1 } };
+  const w = world({ executors: EXECUTORS }); const o = w.machine('owner@m0');
+  const j1 = ok(o.run(['job', 'new', '--area', 'development', 'First'])).id;
+  const j2 = ok(o.run(['job', 'new', '--area', 'development', 'Second', '--depends-on', j1])).id;
+  const r = o.run(['job', 'work', j2, '--by', 'bot@cloud']);
+  assert.equal(r.code, 1); assert.match(r.json.error, new RegExp(`${j2} is not ready: it waits on ${j1} \\(open\\)`));
+  assert.equal(ok(o.run(['job', 'show', j2])).job.claimed_by, 'none');
+  ok(o.run(['job', 'work', j1, '--by', 'bot@cloud']));
+  w.cleanup();
+});
