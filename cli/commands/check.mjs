@@ -6,6 +6,7 @@ import { listJobFiles, STATUSES, CLAIMABLE } from '../lib/jobs.mjs';
 import { today } from '../lib/config.mjs';
 import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { checkCommits } from '../lib/signers.mjs';
+import { depIds, findCycle } from '../lib/deps.mjs';
 
 export const meta = {
   name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits.',
@@ -92,6 +93,31 @@ function checkJob(space, file, d, order, body, all, add) {
   }
 }
 
+// depends_on: ids in this space, existing, not the job itself, and no cycles (each cycle reported once).
+function checkDeps(space, jobs, seen, add) {
+  const graph = new Map();
+  for (const { file, data } of jobs) {
+    if (!data.id) continue;
+    const rel = path.relative(space.root, file);
+    const ids = depIds(data);
+    for (const id of ids) {
+      if (!new RegExp(`^${space.prefix}\\d+$`).test(id)) add(rel, `depends_on "${id}" is not a job id in ${space.name}`);
+      else if (id === data.id) add(rel, 'depends on itself');
+      else if (!seen.has(id)) add(rel, `depends on ${id}, which does not exist`);
+    }
+    graph.set(data.id, ids.filter(id => id !== data.id));
+  }
+  const reported = new Set();
+  for (const { file, data } of jobs) {
+    const c = data.id && findCycle(graph, data.id);
+    if (!c) continue;
+    const key = [...new Set(c)].sort().join();
+    if (reported.has(key)) continue;
+    reported.add(key);
+    add(path.relative(space.root, file), `dependency cycle: ${c.join(' -> ')}`);
+  }
+}
+
 export async function run(ctx) {
   const { args, out } = ctx;
   let space;
@@ -119,6 +145,7 @@ export async function run(ctx) {
   for (const [id, files] of seen) if (files.length > 1) add(files.join(', '), `id ${id} is used ${files.length} times`);
   for (const { file, data } of jobs)
     if (data.parent && data.parent !== 'none' && !seen.has(data.parent)) add(path.relative(space.root, file), `parent ${data.parent} does not exist`);
+  checkDeps(space, jobs, seen, add);
 
   const ids = jobs.map(j => (j.data.id || '').slice(space.prefix.length)).filter(n => /^\d+$/.test(n)).map(Number);
   const idFile = space.file('.solos', 'next-id');

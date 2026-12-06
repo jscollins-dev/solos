@@ -151,3 +151,19 @@ test('inbox lists a job reserved for you but not ready apart from what to start'
   assert.match(b.run(['start', j2]).json.error, /not ready/);
   w.cleanup();
 });
+
+test('check reports dependencies on missing jobs, on the job itself, and cycles', () => {
+  const { w, o, j1, j2, j3 } = setup();
+  const file = id => ok(o.run(['job', 'show', id])).path;
+  edit(o, file(j1), t => t.replace('depends_on: none', `depends_on: ${j3}`));
+  edit(o, file(j2), t => t.replace('depends_on: none', `depends_on: ${j2}, T42, bakery`));
+  const r = o.run(['check']);
+  assert.equal(r.code, 1);
+  const text = r.json.problems.map(p => `${p.path}: ${p.problem}`).join('\n');
+  assert.match(text, /T2-copy\.md: depends on itself/);
+  assert.match(text, /T2-copy\.md: depends on T42, which does not exist/);
+  assert.match(text, /T2-copy\.md: depends_on "bakery" is not a job id in test/);
+  assert.match(text, new RegExp(`T1-design\\.md: dependency cycle: ${j1} -> ${j3} -> ${j1}`));
+  assert.equal(text.match(/dependency cycle/g).length, 1, 'a cycle is reported once');
+  w.cleanup();
+});
