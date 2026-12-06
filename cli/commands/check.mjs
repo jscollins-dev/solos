@@ -6,7 +6,7 @@ import { listJobFiles, STATUSES, CLAIMABLE } from '../lib/jobs.mjs';
 import { today } from '../lib/config.mjs';
 import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { checkCommits } from '../lib/signers.mjs';
-import { depIds, findCycle } from '../lib/deps.mjs';
+import { depIds, reviewOf, waitIds, findCycle } from '../lib/deps.mjs';
 
 export const meta = {
   name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits.',
@@ -59,6 +59,7 @@ function checkJob(space, file, d, order, body, all, add) {
 
   if ('status' in d && !STATUSES.includes(d.status)) p(`status "${d.status}" is not one of ${STATUSES.join(', ')}`);
   if ('priority' in d && !['1', '2', '3'].includes(d.priority)) p(`priority "${d.priority}" is not 1, 2 or 3`);
+  if ('gate' in d && !['none', 'owner', 'ship'].includes(d.gate)) p(`gate "${d.gate}" is not none, owner or ship`);
   if ('review' in d && d.review !== 'none' && d.review !== space.owner) p(`review "${d.review}" is not none or ${space.owner}`);
   const waits = d.status === 'waiting' || d.status === 'blocked';
   if (waits && (!d.waiting_on || d.waiting_on === 'none')) p(`status ${d.status} needs waiting_on set`);
@@ -93,7 +94,8 @@ function checkJob(space, file, d, order, body, all, add) {
   }
 }
 
-// depends_on: ids in this space, existing, not the job itself, and no cycles (each cycle reported once).
+// depends_on and review_of: ids in this space, existing, not the job itself, and no cycles through either
+// (each cycle reported once).
 function checkDeps(space, jobs, seen, add) {
   const graph = new Map();
   for (const { file, data } of jobs) {
@@ -105,7 +107,11 @@ function checkDeps(space, jobs, seen, add) {
       else if (id === data.id) add(rel, 'depends on itself');
       else if (!seen.has(id)) add(rel, `depends on ${id}, which does not exist`);
     }
-    graph.set(data.id, ids.filter(id => id !== data.id));
+    const r = reviewOf(data);
+    if (r && !new RegExp(`^${space.prefix}\\d+$`).test(r)) add(rel, `review_of "${r}" is not a job id in ${space.name}`);
+    else if (r === data.id) add(rel, 'is a review of itself');
+    else if (r && !seen.has(r)) add(rel, `is a review of ${r}, which does not exist`);
+    graph.set(data.id, waitIds(data).filter(id => id !== data.id));
   }
   const reported = new Set();
   for (const { file, data } of jobs) {
