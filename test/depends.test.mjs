@@ -3,10 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { world } from './helpers.mjs';
+import { execFileSync } from 'node:child_process';
+import { world, CLI } from './helpers.mjs';
 import { edit } from './helpers-c.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
+const human = (m, args) => execFileSync(process.execPath, [CLI, ...args], { cwd: m.space, env: m.env, encoding: 'utf8' });
 const fm = (m, rel) => m.read(rel).match(/^depends_on: (.*)$/m)?.[1];
 
 // Three jobs from the owner; the third waits for the first two.
@@ -103,5 +105,49 @@ test('job work refuses a job that is not ready, and leaves it unreserved', () =>
   assert.equal(r.code, 1); assert.match(r.json.error, new RegExp(`${j2} is not ready: it waits on ${j1} \\(open\\)`));
   assert.equal(ok(o.run(['job', 'show', j2])).job.claimed_by, 'none');
   ok(o.run(['job', 'work', j1, '--by', 'bot@cloud']));
+  w.cleanup();
+});
+
+test('showing it: job show lists each dependency with its status; jobs marks jobs not ready; --ready lists ready open jobs', () => {
+  const { w, o, a, j1, j2, j3 } = setup();
+  ok(a.run(['start', j1]));
+  const s = ok(o.run(['job', 'show', j3]));
+  assert.deepEqual(s.depends_on, [{ id: j1, status: 'in-progress' }, { id: j2, status: 'open' }]);
+  assert.equal(s.ready, false);
+  assert.match(human(o, ['job', 'show', j3]), new RegExp(`Depends on: ${j1} \\(in-progress\\), ${j2} \\(open\\)\n${j3} is not ready: it waits on`));
+  assert.match(human(o, ['jobs']), new RegExp(`${j3} .*Build   \\[not ready: waits on ${j1}, ${j2}\\]`));
+
+  const list = ok(o.run(['jobs']));
+  const row = id => list.jobs.find(j => j.id === id);
+  assert.equal(row(j2).ready, true); assert.equal(row(j3).ready, false); assert.equal(row(j3).stuck, false);
+  assert.deepEqual(row(j3).waits_on_jobs.map(x => x.id), [j1, j2]);
+  assert.deepEqual(ok(o.run(['jobs', '--ready'])).jobs.map(j => j.id), [j2], 'in-progress and waiting jobs are not listed');
+  w.cleanup();
+});
+
+test('stuck shows plainly: jobs and job show say which dependency was dropped; the owner\'s inbox lists it', () => {
+  const { w, o, a, j1, j3 } = setup();
+  ok(o.run(['job', 'drop', j1, 'Not needed']));
+  assert.match(human(o, ['jobs']), new RegExp(`${j3} .*\\[stuck: ${j1} dropped\\]`));
+  assert.match(human(o, ['job', 'show', j3]), new RegExp(`${j3} is stuck: it depends on ${j1} \\(dropped\\).*reopens ${j1}`));
+  const row = ok(o.run(['jobs'])).jobs.find(j => j.id === j3);
+  assert.equal(row.stuck, true);
+  const inbox = ok(o.run(['inbox']));
+  assert.deepEqual(inbox.items.map(i => [i.kind, i.id]), [['stuck', j3]]);
+  assert.equal(ok(a.run(['inbox'])).items.length, 0, 'only the owner can unstick it');
+  w.cleanup();
+});
+
+test('inbox lists a job reserved for you but not ready apart from what to start', () => {
+  const EXECUTORS = { 'owner@m0': { areas: ['*'], tier: 'build', ship: true, max_workers: 1 }, 'bot@cloud': { areas: ['*'], tier: 'build', ship: false, max_workers: 2 } };
+  const w = world({ executors: EXECUTORS }); const o = w.machine('owner@m0'); const b = w.machine('bot@cloud');
+  const j1 = ok(o.run(['job', 'new', '--area', 'development', 'First'])).id;
+  const j2 = ok(o.run(['job', 'new', '--area', 'development', 'Second'])).id;
+  ok(o.run(['job', 'work', j2, '--by', 'bot@cloud']));
+  ok(o.run(['job', 'edit', j2, '--depends-on', j1])); // added after the reservation
+  const r = ok(b.run(['inbox']));
+  assert.deepEqual(r.items, []);
+  assert.deepEqual(r.not_ready.map(n => n.id), [j2]);
+  assert.match(b.run(['start', j2]).json.error, /not ready/);
   w.cleanup();
 });
