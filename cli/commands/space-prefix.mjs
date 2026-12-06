@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findSpace } from '../lib/config.mjs';
 import { listJobs } from '../lib/jobs.mjs';
-import { depIds, depValue } from '../lib/deps.mjs';
+import { depIds, depValue, reviewOf } from '../lib/deps.mjs';
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
@@ -40,6 +40,7 @@ export async function run(ctx) {
         j.data.id = newId;
         if (j.data.parent && j.data.parent !== 'none') j.data.parent = rename(j.data.parent);
         if ('depends_on' in j.data) j.data.depends_on = depValue(depIds(j.data).map(rename));
+        if (reviewOf(j.data)) j.data.review_of = rename(reviewOf(j.data));
         j.body = j.body.replace(new RegExp(`^# ${oldId},`, 'm'), `# ${newId},`);
         j.path = path.join(path.dirname(oldPath), newId + path.basename(oldPath).slice(oldId.length));
         j.save();

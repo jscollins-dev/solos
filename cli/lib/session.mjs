@@ -2,10 +2,10 @@
 import { transact } from './txn.mjs';
 import { message } from './events.mjs';
 import { findJob, normalizeId } from './jobs.mjs';
-import { assertReady } from './deps.mjs';
+import { assertReady, assertOtherWorker } from './deps.mjs';
 import { nowIso } from './config.mjs';
 import { git } from './git.mjs';
-import { parse } from './frontmatter.mjs';
+import { parse, escapeRe } from './frontmatter.mjs';
 import { refuse, SolosError } from './errors.mjs';
 import { newSession, writeClaim, readClaim, listClaims, removeClaim } from './claims.mjs';
 
@@ -38,6 +38,7 @@ export async function claimJob(space, exec, idArg) {
       if (!handoff && d.status !== 'open')
         refuse(`${d.id} is ${d.status}, not open.`, d.status === 'done' || d.status === 'dropped' ? `The owner can reopen it: solos job reopen ${d.id} "<why>".` : `solos resume ${d.id} if it is yours, or solos who to see who holds it.`);
       space.assertCanClaim(exec, d.area);
+      assertOtherWorker(space, job, exec);
       // Starting work waits for the dependencies; taking up a job already under way (after an ask) does not.
       if (d.status === 'open') { assertReady(space, job); job.set('status', 'in-progress'); }
       // Taking up your own reservation (after an ask) keeps the original claim time, so 'since the claim' still covers the answer.
@@ -131,7 +132,7 @@ export function linesSince(space, job, pred) {
 
 export const sinceClaim = (space, job) => linesSince(space, job, d => d.claimed_at === job.data.claimed_at && d.claimed_by === job.data.claimed_by);
 
-export const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export { escapeRe };
 
 export { readClaim, writeClaim, removeClaim };
 

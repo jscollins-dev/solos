@@ -13,7 +13,7 @@ import { refresh } from '../lib/session.mjs';
 import { startExecutor, hasLaunch } from '../lib/launch.mjs';
 import { assertModelChoice, launchModel } from '../lib/models.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
-import { assertReady } from '../lib/deps.mjs';
+import { assertReady, assertOtherWorker } from '../lib/deps.mjs';
 
 export const meta = {
   name: 'job work', booleans: ['headless', 'no-rex', 'expensive', 'no-review'],
@@ -35,6 +35,7 @@ export async function run(ctx) {
   const entry = space.executors[by];
   if (!entry) refuse(`${by} is not in ${space.name}'s executors.json.`, 'Pass --by with one of: ' + (Object.keys(space.executors).join(', ') || 'none listed'));
   space.assertCanClaim(by, area);
+  assertOtherWorker(space, first, by);
   checkFreeze(by);
   const mode = args.flags.headless ? 'headless' : 'interactive';
   const model = typeof args.flags.model === 'string' ? args.flags.model : null; // kept on the job, so later starts use it too

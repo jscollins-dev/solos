@@ -54,7 +54,7 @@ export async function run(ctx) {
       else if (d.status === 'review' && isFor(space, d.review, who))
         items.push({ ...base, kind: 'review', text: lastLine(j, 'done'), act: `solos job approve ${d.id}   or   solos job return ${d.id} "<what to fix>"` });
       else if (d.status === 'open' && !r.ready && r.stuck && space.isOwner(who))
-        items.push({ ...base, kind: 'stuck', text: notReadyText(d.id, r), act: `solos job edit ${d.id} --depends-on <ids>|none, or reopen the dropped job` });
+        items.push({ ...base, kind: 'stuck', text: notReadyText(d.id, r), act: `solos job edit ${d.id} --depends-on <ids>|none (or --review-of), or reopen the dropped job` });
       else if (d.claimed_by === who && d.claim_session === 'handoff' && d.status === 'open' && !r.ready)
         notReady.push({ space: space.name, id: d.id, title: d.title, text: notReadyText(d.id, r) });
       else if (d.claimed_by === who && d.claim_session === 'handoff' && !['waiting', 'blocked'].includes(d.status))

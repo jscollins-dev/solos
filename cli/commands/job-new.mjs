@@ -9,11 +9,11 @@ import { usage, refuse } from '../lib/errors.mjs';
 import { newSession, writeClaim } from '../lib/claims.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
 import { editText } from '../lib/editor.mjs';
-import { resolveDeps, depValue } from '../lib/deps.mjs';
+import { resolveDeps, depValue, resolveReviewOf } from '../lib/deps.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--start]',
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--start]',
   booleans: ['start', 'review', 'expensive'],
 };
 
@@ -37,6 +37,7 @@ export async function run(ctx) {
   if (f.parent) parent = findJob(space, f.parent).id;
   // Jobs are never deleted, so ids checked here still exist when the job is written.
   const deps = 'depends-on' in f ? resolveDeps(space, f['depends-on']) : [];
+  const reviewOf = 'review-of' in f ? resolveReviewOf(space, f['review-of']) : 'none';
   const session = f.start ? newSession() : 'none';
   const at = nowIso();
 
@@ -51,7 +52,7 @@ export async function run(ctx) {
       if (fs.existsSync(file)) refuse(`${path.relative(space.root, file)} already exists.`, 'Run `solos check`.', 5);
       const fields = {
         id, title, status: f.start ? 'in-progress' : 'open', area: f.area, pipeline: f.pipeline || 'none',
-        project: f.project || 'none', client: f.client || 'none', parent, depends_on: depValue(deps), priority, review: f.review ? space.owner : 'none', model,
+        project: f.project || 'none', client: f.client || 'none', parent, depends_on: depValue(deps), review_of: reviewOf, priority, review: f.review ? space.owner : 'none', model,
         updated: today(), next: f.next || 'none', waiting_on: 'none',
         claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
       };

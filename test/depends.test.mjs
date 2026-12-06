@@ -27,7 +27,7 @@ test('the field: job new writes depends_on (none when empty) in its place; older
   const show = id => ok(o.run(['job', 'show', id]));
   assert.equal(fm(o, show(j1).path), 'none');
   assert.equal(fm(o, show(j3).path), `${j1}, ${j2}`);
-  assert.match(o.read(show(j3).path), /\nparent: none\ndepends_on: T1, T2\npriority: 2\n/);
+  assert.match(o.read(show(j3).path), /\nparent: none\ndepends_on: T1, T2\nreview_of: none\npriority: 2\n/);
   edit(o, show(j1).path, t => t.replace('depends_on: none\n', ''));
   assert.deepEqual(ok(o.run(['check'])).problems, []);
   w.cleanup();

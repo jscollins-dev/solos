@@ -12,10 +12,11 @@ export async function run(ctx) {
   const job = findJob(space, args._[0]);
   const r = readiness(job.data, statusMap(listJobs(space)));
   const finished = ['done', 'dropped'].includes(job.data.status);
-  out.set('job', job.data).set('path', job.rel).set('body', job.body).set('depends_on', r.deps).set('ready', r.ready).set('stuck', r.stuck);
+  out.set('job', job.data).set('path', job.rel).set('body', job.body).set('depends_on', r.deps).set('review_of', r.reviewed && { id: r.reviewed.id, status: r.reviewed.status }).set('ready', r.ready).set('stuck', r.stuck);
   out.line(`File: ${job.rel}`);
   if (r.deps.length) out.line(`Depends on: ${depList(r.deps)}`);
+  if (r.reviewed) out.line(`Review of: ${r.reviewed.id} (${r.reviewed.status})`);
   if (!finished && !r.ready) out.line(notReadyText(job.id, r) + (r.stuck ? ` ${stuckFix(space, job.id, r)}` : ''));
   out.line('').line(fs.readFileSync(job.path, 'utf8').replace(/\s*$/, ''));
-  out.next(!finished && r.stuck ? `solos job edit ${job.id} --depends-on <ids>|none` : job.claimed ? `solos context ${job.id}` : job.data.status === 'open' ? `solos start ${job.id}` : `solos jobs --open`);
+  out.next(!finished && r.stuck ? `solos job edit ${job.id} --depends-on <ids>|none, or --review-of <id>|none` : job.claimed ? `solos context ${job.id}` : job.data.status === 'open' ? `solos start ${job.id}` : `solos jobs --open`);
 }

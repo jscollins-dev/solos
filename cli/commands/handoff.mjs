@@ -5,6 +5,7 @@ import { message } from '../lib/events.mjs';
 import { findJob } from '../lib/jobs.mjs';
 import { nowIso } from '../lib/config.mjs';
 import { usage } from '../lib/errors.mjs';
+import { assertOtherWorker } from '../lib/deps.mjs';
 import { idAndText, assertHolder, removeClaim } from '../lib/session.mjs';
 
 export const meta = { name: 'handoff', summary: 'Hands a job you hold to another executor.', usage: 'solos handoff [<id>] --to <executor> "<where it stands>"' };
@@ -22,6 +23,7 @@ export async function run(ctx) {
       const job = findJob(space, id); const d = job.data;
       assertHolder(job, exec);
       space.assertCanClaim(to, d.area);
+      assertOtherWorker(space, job, to);
       const session = d.claim_session;
       job.append(exec, `handoff to ${to}`, text).claim(to, 'handoff', nowIso()).touch();
       return { files: [job.save()], message: message('handoff', { id, area: d.area, space: space.name, executor: exec, session, for: to }, `to ${to}: ${text}`) };

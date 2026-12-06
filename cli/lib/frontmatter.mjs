@@ -1,9 +1,9 @@
 // Flat frontmatter: `key: value` lines between --- fences. Values are single-line strings.
-export const JOB_FIELDS = ['id', 'title', 'status', 'area', 'pipeline', 'project', 'client', 'parent', 'depends_on', 'priority', 'review', 'model',
+export const JOB_FIELDS = ['id', 'title', 'status', 'area', 'pipeline', 'project', 'client', 'parent', 'depends_on', 'review_of', 'step', 'gate', 'priority', 'review', 'model',
   'updated', 'next', 'waiting_on', 'claimed_by', 'claimed_at', 'claim_session'];
 
 // Fields older job files may lack.
-export const OPTIONAL_FIELDS = ['model', 'depends_on'];
+export const OPTIONAL_FIELDS = ['model', 'depends_on', 'review_of', 'step', 'gate'];
 
 export function parse(text) {
   const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
@@ -27,3 +27,5 @@ export function stringify(data, body, order = JOB_FIELDS) {
 }
 
 export const oneLine = v => String(v ?? 'none').replace(/\s*\n\s*/g, ' ').trim() || 'none';
+
+export const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

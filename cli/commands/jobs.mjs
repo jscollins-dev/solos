@@ -23,7 +23,7 @@ export async function run(ctx) {
     let jobs = listJobs(space);
     const statuses = statusMap(jobs);
     const ready = new Map(jobs.map(j => [j.id, readiness(j.data, statuses)]));
-    // Ready: open, with every dependency done, so it can be started now.
+    // Ready: open, with every dependency done (and for a review, the work there), so it can be started now.
     if (f.ready) jobs = jobs.filter(j => j.data.status === 'open' && ready.get(j.id).ready);
     if (f.open) jobs = jobs.filter(j => OPEN_STATUSES.includes(j.data.status));
     if (f.status) jobs = jobs.filter(j => [].concat(f.status).includes(j.data.status));
@@ -36,8 +36,9 @@ export async function run(ctx) {
       const d = j.data;
       const r = ready.get(j.id);
       const mark = ['done', 'dropped'].includes(d.status) || r.ready ? '' : r.stuck ? `   [stuck: ${r.waiting.filter(x => x.status === 'dropped' || x.status === 'missing').map(x => `${x.id} ${x.status}`).join(', ')}]` : `   [not ready: waits on ${r.waiting.map(x => x.id).join(', ')}]`;
+      const of = d.review_of && d.review_of !== 'none' ? `   [review of ${d.review_of}]` : '';
       rows.push({ space: space.name, ...d, path: j.rel, ready: r.ready, stuck: r.stuck, waits_on_jobs: r.waiting });
-      out.line(`${many ? '  ' : ''}${d.id.padEnd(7)} ${d.status.padEnd(11)} p${d.priority}  ${d.area.padEnd(14)} ${(j.claimed ? d.claimed_by : '-').padEnd(18)} ${d.title}${mark}`);
+      out.line(`${many ? '  ' : ''}${d.id.padEnd(7)} ${d.status.padEnd(11)} p${d.priority}  ${d.area.padEnd(14)} ${(j.claimed ? d.claimed_by : '-').padEnd(18)} ${d.title}${of}${mark}`);
     }
   }
   out.set('jobs', rows);
