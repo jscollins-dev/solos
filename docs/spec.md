@@ -54,6 +54,27 @@ Local claim records live in `<state>/claims/<space>/<id>.json`: `{ "id", "space"
 
 An executor not listed may not claim. `"*"` means every area. The owner is always allowed.
 
+An executor that runs in a terminal SOLOS can start also has a launch entry, used by `solos job work`:
+
+```json
+"claude@server": {
+  "areas": ["*"], "tier": "build", "ship": false, "max_workers": 3,
+  "user": "claude", "host": "server",
+  "interactive": ["claude", "{prompt}"],
+  "headless": ["claude", "-p", "{prompt}"]
+}
+```
+
+- `user`: the account it runs as. When it differs from the account starting it, the command runs through `sudo -u <user> -H`.
+- `host`: how the owner's machine reaches the executor's machine, as a Rex host label. Defaults to the part after `@`.
+- `interactive`, `headless`: the command, with `{prompt}`, `{id}` and `{space}` filled in. Never put a secret here.
+
+`solos job work <id> [--by <executor>] [--headless] [--no-rex]` (owner only) reserves an open job for the executor (`claimed_by` the executor, `claim_session: handoff`, event `reserved`), checking its areas, freeze and `max_workers`. It then opens a Rex tab named after the job, in a Rex session named after the space, on the executor's host, running the launch command in the executor's checkout (the space's path in `spaces.json`, where `~` is the executor's home) with this prompt:
+
+> You are working job bakery/B12. Run `solos start B12`, then `solos context B12`, and follow what they print.
+
+Without Rex, or with `--no-rex`, it prints the command instead. An executor with no launch entry is only reserved; it runs `solos start` on its next wake. The agent's `solos start` turns the reservation into its claim. Without `--by`, the one executor with a launch entry that may claim the job's area is used.
+
 ### `.solos/next-id` (space root)
 
 One line: the next job number, for example `109`. Allocation edits this file in the same commit that creates the job, so two agents allocating at once conflict in git and the loser retries.
@@ -142,7 +163,7 @@ Session: <claim session or none>
 Via: solos
 ```
 
-Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`.
+Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`.
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
 

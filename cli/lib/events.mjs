@@ -1,6 +1,6 @@
 // Commit messages with trailers, and reading them back (spec: "Commits and trailers").
 const TITLES = { created: 'Create', claimed: 'Start', checkpoint: 'Checkpoint', asked: 'Ask', answered: 'Answer', edited: 'Edit',
-  released: 'Release', handoff: 'Hand off', taken: 'Take', note: 'Note', done: 'Finish', review: 'Submit for review',
+  released: 'Release', handoff: 'Hand off', reserved: 'Reserve', taken: 'Take', note: 'Note', done: 'Finish', review: 'Submit for review',
   approved: 'Approve', returned: 'Return', dropped: 'Drop', reopened: 'Reopen', frozen: 'Freeze', unfrozen: 'Unfreeze' };
 
 export function message(event, { id, area, space, executor, session = 'none' }, text = '') {

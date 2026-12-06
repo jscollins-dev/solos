@@ -18,7 +18,7 @@ export function refuseHeld(job) {
 }
 
 // Claims a job for exec, as `start` and `next` do. A job reserved for exec by a handoff (claim_session "handoff")
-// is accepted with its status unchanged; otherwise the job must be open and unclaimed.
+// is accepted (an open one, reserved by solos job work, becomes in-progress); otherwise the job must be open and unclaimed.
 export async function claimJob(space, exec, idArg) {
   const session = newSession(); const at = nowIso();
   const { pushed, result } = await transact(space, {
@@ -34,7 +34,7 @@ export async function claimJob(space, exec, idArg) {
       if (!handoff && d.status !== 'open')
         refuse(`${d.id} is ${d.status}, not open.`, d.status === 'done' || d.status === 'dropped' ? `The owner can reopen it: solos job reopen ${d.id} "<why>".` : `solos resume ${d.id} if it is yours, or solos who to see who holds it.`);
       space.assertCanClaim(exec, d.area);
-      if (!handoff) job.set('status', 'in-progress');
+      if (d.status === 'open') job.set('status', 'in-progress');
       job.claim(exec, session, at).touch();
       return { job, files: [job.save()], message: message('claimed', { id: d.id, area: d.area, space: space.name, executor: exec, session }) };
     },
