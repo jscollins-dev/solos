@@ -252,3 +252,21 @@ test('depends_on set through job new and job edit passes CI; set by hand it does
   assert.match(found(alpha, mid).join('\n'), /changes the frontmatter of .* by hand/);
   w.cleanup();
 });
+
+test('job plan by the parent\'s holder passes CI; a planned child edited by hand does not', () => {
+  const { w, owner, alpha, base } = setup();
+  edit(owner, 'areas/development/pipelines/site/README.md', () => '---\ntitle: Site\nsteps:\n  - { id: build, title: Build it }\n  - { id: review, title: Review it, review_of: build }\n  - { id: send, title: Send it, after: [review], gate: owner }\n---\n');
+  owner.git('add', '-A'); commit(owner, 'Add a pipeline'); owner.git('push', '-q');
+  const parent = ok(owner.run(['job', 'new', '--area', 'development', '--pipeline', 'site', 'Make the site'])).id;
+  alpha.git('pull', '-q');
+  ok(alpha.run(['start', parent]));
+  const planned = ok(alpha.run(['job', 'plan', parent])).planned;
+  assert.equal(planned.length, 3);
+  assert.deepEqual(found(alpha, base), []);
+  const mid = head(alpha);
+  const send = planned.find(p => p.step === 'send');
+  edit(alpha, send.path, s => s.replace('gate: owner', 'gate: none'));
+  commit(alpha, `Skip the gate\n\nJob: ${parent}`);
+  assert.match(found(alpha, mid).join('\n'), /changes the frontmatter of .* by hand/);
+  w.cleanup();
+});
