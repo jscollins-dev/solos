@@ -92,8 +92,8 @@ export function scanTree(cwd, rev, list) {
 }
 
 // Each commit in range (anything `git log` takes: "a..b", or one sha for all it reaches). Emails must be
-// in allowedEmails when that list is not empty; names, the message, and emails not on the allowed list
-// are scanned for terms. Returns [{ commit, where, line?, term?, email? }].
+// in allowedEmails when that list is not empty; the message, and the names and emails of identities not on
+// the allowed list, are scanned for terms. Returns [{ commit, where, line?, term?, email? }].
 export function scanCommits(cwd, range, list, allowedEmails = []) {
   const match = matcher(list);
   const allowed = new Set(allowedEmails.map(e => e.toLowerCase()));
@@ -107,7 +107,8 @@ export function scanCommits(cwd, range, list, allowedEmails = []) {
     for (const [who, name, email] of people) {
       const okEmail = allowed.has(email.toLowerCase());
       if (allowed.size && !okEmail) found.push({ commit, where: `${who} email`, email });
-      for (const { term } of match(name)) found.push({ commit, where: `${who} name`, term });
+      // An approved email approves the whole identity: the owner's own name on their own public commits is not a leak.
+      if (!okEmail) for (const { term } of match(name)) found.push({ commit, where: `${who} name`, term });
       if (!okEmail) for (const { term } of match(email)) found.push({ commit, where: `${who} email`, term });
     }
     for (const { line, term } of match(msg ?? '')) found.push({ commit, where: 'message', line, term });

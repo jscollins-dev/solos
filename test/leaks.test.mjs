@@ -143,3 +143,11 @@ test('setup installs the hooks in a local checkout of a public repo', () => {
   assert.match(hp, /hooks$/);
   w.cleanup();
 });
+
+test('an approved email approves its name: the owner can publish under their own name', () => {
+  const w = leakWorld({ terms: TERMS });
+  w.commit({ 'a.md': 'x\n' }, 'Plain', { GIT_AUTHOR_NAME: 'Sam Zorblax', GIT_AUTHOR_EMAIL: 'sam@users.invalid', GIT_COMMITTER_NAME: 'Sam Zorblax', GIT_COMMITTER_EMAIL: 'sam@users.invalid' });
+  assert.deepEqual(scanCommits(w.work, 'HEAD', TERMS, ['sam@users.invalid']), []);
+  assert.ok(scanCommits(w.work, 'HEAD', TERMS, ['other@users.invalid']).some(p => p.where.endsWith('name')));
+  w.cleanup();
+});
