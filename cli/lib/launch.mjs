@@ -16,7 +16,8 @@ export const hasLaunch = entry => !!entry && ['interactive', 'headless'].some(m 
 
 // Starts `by` on job `id` and reports it on ctx.out. mode: interactive (default) or headless.
 // A tab left from an earlier session on the same job is closed first: the job is only reserved now, so nothing in it holds a claim.
-export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex = false } = {}) {
+// why: a line saying why it starts again (a return or an answer), put in the prompt so it is acted on, not missed.
+export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex = false, why = null } = {}) {
   const { out } = ctx; const me = ctx.executor;
   const entry = space.executors[by];
   if (!hasLaunch(entry)) {
@@ -29,7 +30,7 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
   const model = launchModel(space, by, entry, findJob(space, id));
   if (model && !usesModel(entry)) refuse(`${by} cannot choose a model: its launch entry has no {model}.`, `Leave the job's model as none (solos job edit ${id} --model none), or add {model} to its launch entry.`);
   if (!model && usesModel(entry)) refuse(`${by}'s launch entry needs a model and none is set.`, `Set "model" for ${by} in executors.json, or solos job edit ${id} --model <name>.`);
-  const prompt = `You are working job ${space.name}/${id}. Run \`solos start ${id}\`, then \`solos context ${id}\`, and follow what they print.`;
+  const prompt = `You are working job ${space.name}/${id}. Run \`solos start ${id}\`, then \`solos context ${id}\`, and follow what they print.${why ? ` ${why}` : ''}`;
   const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name).replaceAll('{model}', model?.id ?? ''));
   const remote = machineOf(by) !== machineOf(me);
   const asUser = entry.user && (remote || entry.user !== os.userInfo().username) ? entry.user : null;

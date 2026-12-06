@@ -158,6 +158,7 @@ test('goals from an editor; return --model switches model; approve closes the jo
   ok(a.run(['start', id])); ok(a.run(['checkpoint', id, 'Did it'])); ok(a.run(['job', 'done', id, 'Done']));
   const ret = ok(o.run(['job', 'return', id, 'Again, quicker', '--model', 'sonnet'], { env }));
   assert.equal(ret.model, 'sonnet');
+  assert.match(ret.command.at(-1), /returned it with changes to make: "Again, quicker"\. Make these changes to the work itself/);
   ok(a.run(['start', id])); ok(a.run(['checkpoint', id, 'Again'])); ok(a.run(['job', 'done', id, 'Done again']));
   const before = rex.calls().length;
   const ap = ok(o.run(['job', 'approve', id], { env }));

@@ -28,6 +28,7 @@ export async function run(ctx) {
   const d = job.data;
   out.set('id', d.id).set('status', d.status).set('holder', d.claimed_by).set('pushed', pushed);
   out.line(`Returned ${space.name}/${d.id} to ${d.claimed_by}: ${fix}`);
-  if (!args.flags['no-start']) return startExecutor(ctx, space, d.id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'] });
+  if (!args.flags['no-start']) return startExecutor(ctx, space, d.id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'],
+    why: `${space.owner} reviewed your work and returned it with changes to make: "${fix}". Make these changes to the work itself, commit them, then submit again with solos job done.` });
   out.next(`solos job work ${d.id}   (starts ${d.claimed_by} on it again)`, 'solos jobs --status review');
 }

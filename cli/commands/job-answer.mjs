@@ -33,6 +33,7 @@ export async function run(ctx) {
   out.set('id', id).set('pushed', pushed).set('status', d.status);
   out.line(`Answered ${space.name}/${id}. Status: ${d.status}${result.job.claimed ? `, held by ${d.claimed_by}` : ''}.`);
   const reserved = result.job.claimed && d.claim_session === 'handoff';
-  if (reserved && !args.flags['no-start']) return startExecutor(ctx, space, id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'] });
+  if (reserved && !args.flags['no-start']) return startExecutor(ctx, space, id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'],
+    why: `${space.owner} answered your question: "${text}". Act on it and carry on with the job.` });
   out.next(reserved ? `solos job work ${id} to start ${d.claimed_by} on it` : result.job.claimed ? `${d.claimed_by} picks it up with solos resume ${id}` : `solos job work ${id} or solos start ${id} to work on it`);
 }
