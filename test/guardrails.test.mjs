@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { world } from './helpers.mjs';
+import { world, solos as solosRun } from './helpers.mjs';
 import { withHooks, gitAs, edit } from './helpers-c.mjs';
 import { scanText, scanDiff } from '../cli/lib/secrets.mjs';
 
@@ -166,8 +166,19 @@ test('freeze stops an executor with exit 3; unfreeze lifts it; the freeze is a p
 test('a non-owner cannot freeze', () => {
   const w = world(); const b = w.machine('beta@m2');
   const r = b.run(['freeze', 'alpha@m1', '--why', 'mine now']);
-  assert.equal(r.code, 1); assert.match(r.json.error, /Only owner can/);
+  assert.equal(r.code, 1); assert.match(r.json.error, /Only the owner can/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(b.config, 'freeze.json'), 'utf8')).executors['alpha@m1'], undefined);
+  w.cleanup();
+});
+
+test('the owner can freeze and unfreeze from outside any space', () => {
+  const w = world(); const o = w.machine('owner@m0'); const a = w.machine('alpha@m1');
+  const outside = { cwd: o.dir, env: o.env };
+  let r = solosRun(['freeze', 'alpha@m1', '--why', 'from anywhere'], outside);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(a.run(['job', 'new', '--area', 'development', 'Blocked']).code, 3);
+  assert.equal(solosRun(['unfreeze', 'alpha@m1'], outside).code, 0);
+  assert.equal(a.run(['job', 'new', '--area', 'development', 'Free']).code, 0);
   w.cleanup();
 });
 

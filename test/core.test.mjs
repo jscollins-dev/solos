@@ -69,12 +69,15 @@ test('offline: start refuses and changes nothing', () => {
   w.cleanup();
 });
 
-test('a frozen executor is stopped with exit code 3', () => {
-  const w = world(); const a = w.machine('alpha@m1');
+test('a frozen executor is stopped with exit code 3, and a local edit cannot lift it', () => {
+  const w = world(); const o = w.machine('owner@m0'); const a = w.machine('alpha@m1');
   const fs = require_fs();
-  fs.writeFileSync(a.config + '/freeze.json', JSON.stringify({ all: null, executors: { 'alpha@m1': { why: 'test', at: '2026-12-05T00:00:00Z' } } }));
-  const r = a.run(['job', 'new', '--area', 'development', 'x']);
+  assert.equal(o.run(['freeze', 'alpha@m1', '--why', 'test']).code, 0);
+  let r = a.run(['job', 'new', '--area', 'development', 'x']);
   assert.equal(r.code, 3); assert.match(r.json.error, /frozen/);
+  fs.writeFileSync(a.config + '/freeze.json', JSON.stringify({ all: null, executors: {} }));
+  r = a.run(['job', 'new', '--area', 'development', 'x']);
+  assert.equal(r.code, 3, 'the remote freeze.json counts, not the working copy');
   w.cleanup();
 });
 import fsMod from 'node:fs';

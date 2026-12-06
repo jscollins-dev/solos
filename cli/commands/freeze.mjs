@@ -4,8 +4,9 @@ import path from 'node:path';
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { readFreeze } from '../lib/freeze.mjs';
-import { nowIso } from '../lib/config.mjs';
-import { usage } from '../lib/errors.mjs';
+import { nowIso, loadSpaces } from '../lib/config.mjs';
+import { usage, refuse } from '../lib/errors.mjs';
+import { Space } from '../lib/space.mjs';
 
 export const meta = {
   name: 'freeze', summary: 'Owner only: freezes one executor, or all, until unfreeze.',
@@ -13,9 +14,13 @@ export const meta = {
 };
 
 // Shared with unfreeze: checks the caller, then rewrites config freeze.json with change(fz, target) and pushes it.
+// The freeze covers every space, so it runs from any folder: the caller must own every space checked out here.
 export async function editFreeze(ctx, event, what, change) {
-  const space = ctx.space; const exec = ctx.executor; const config = ctx.config;
-  space.assertOwner(exec, what);
+  const exec = ctx.executor; const config = ctx.config;
+  const spaces = loadSpaces(config).filter(s => s.path && fs.existsSync(path.join(s.path, 'space.json'))).map(s => new Space(s.path));
+  if (!spaces.length) refuse(`No space is checked out on this machine, so ${exec} cannot be checked as the owner.`, 'Run `solos setup`.');
+  const notOwned = spaces.filter(sp => !sp.isOwner(exec)).map(sp => sp.name);
+  if (notOwned.length) refuse(`Only the owner can ${what}; ${exec} does not own ${notOwned.join(', ')}.`, 'Ask the owner.');
   const target = ctx.args._[0] || 'all';
   if (target !== 'all' && !/^[^@\s]+@[^@\s]+$/.test(target)) usage(`"${target}" is not an executor.`, 'Executors look like name@host; leave it out to mean all.');
   const file = path.join(config, 'freeze.json');
