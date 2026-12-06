@@ -2,10 +2,8 @@
 
 A terminal-first operating system for a one-person business, run by a person and their AI agents through one command.
 
-I run a small web studio alone, with AI agents doing real work. The hard part was never getting an agent to write
-code. It was keeping several of them from stepping on each other, knowing who is doing what, and stopping them from
-doing what only I should do. Rules written into a prompt don't hold. SOLOS moves the rules into a command that refuses
-what is wrong, and keeps all of the state in git.
+The rules live in a command that refuses what is wrong, not in a prompt an agent may ignore, and all of the state is
+in git, so several agents can work in one business at once without stepping on each other.
 
 ```sh
 bash demo/race.sh   # two agents start the same job at the same moment: one wins, one is refused (git and Node only)
@@ -13,23 +11,23 @@ bash demo/race.sh   # two agents start the same job at the same moment: one wins
 
 ## How it works
 
-- **A space is a git repo.** A business, a household, a side project. Jobs are markdown files with a small frontmatter
+- A space is a git repo: a business, or one part of a life. Jobs are markdown files with a small frontmatter
   block, grouped by area (`areas/marketing/jobs/B1-draft-the-spring-newsletter.md`). There is no database.
-- **The command is the only way to change a job.** Agents run `solos start`, `checkpoint`, `ask` and `job done`. The
+- The command is the only way to change a job. Agents run `solos start`, `checkpoint`, `ask` and `job done`. The
   command checks the move, writes the file and commits it with trailers (`Job:`, `Event:`, `Executor:`, `Via: solos`).
-- **A push is the lock.** A claim counts only once its commit reaches the remote. When two agents claim one job, both
+- A push is the lock. A claim counts only once its commit reaches the remote. When two agents claim one job, both
   push, one is rejected, pulls, sees the claim and is refused cleanly. There is no server and no lock service.
-- **Every commit is signed, and CI checks the history.** Each agent signs with its own SSH key. On every push the
+- Every commit is signed, and CI checks the history. Each agent signs with its own SSH key. On every push the
   space's CI replays the new commits and fails anything that got past the local hooks: an unsigned commit, a commit
   claiming to be someone else, work on a job its signer doesn't hold, a forged `Via: solos` commit, an agent changing
   who may do what, a job moved past an unanswered question. See [docs/security.md](docs/security.md).
-- **Agents ask instead of guessing.** `solos ask` parks the job and stops the agent. The owner answers and the agent is
+- Agents ask instead of guessing. `solos ask` parks the job and stops the agent. The owner answers and the agent is
   started again on the job. An agent the owner talks to in a chat app can record the owner's answer, marked as relayed.
-- **The owner keeps the last word.** A job can need the owner's review before it counts as done. The owner can freeze
+- The owner keeps the last word. A job can need the owner's review before it counts as done. The owner can freeze
   one agent or all of them from any machine, and only the owner changes who may work where.
-- **Work can be planned.** Jobs can depend on other jobs and review another job's work (never by the agent that did
+- Work can be planned. Jobs can depend on other jobs and review another job's work (never by the agent that did
   it). A pipeline file turns one job into a set of child jobs, wired together, in one commit.
-- **It works offline.** Checkpoints and notes queue and are pushed later. Anything that needs the lock refuses and
+- It works offline. Checkpoints and notes queue and are pushed later. Anything that needs the lock refuses and
   changes nothing.
 
 ```mermaid

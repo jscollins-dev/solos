@@ -6,23 +6,23 @@ check").
 
 ## Who is who
 
-- **The owner** decides: who may work where, what counts as done, what ships. One person.
-- **Executors** do the work: AI agents (each its own Linux user on a server, with its own keys) and the owner's own
+- The owner decides: who may work where, what counts as done, what ships. One person.
+- Executors do the work: AI agents (each its own Linux user on a server, with its own keys) and the owner's own
   machines. Each has a name like `claude@server` and an entry in the space's `executors.json` saying which areas it may
   claim and how many jobs it may hold at once.
-- **The remote** (GitHub) holds each space. A push to it is the lock on a job, and its CI is the after-the-fact check.
+- The remote (GitHub) holds each space. A push to it is the lock on a job, and its CI is the after-the-fact check.
 
 ## Three layers
 
-1. **The command refuses.** `solos` checks every move before writing anything: a job someone else holds, a status
+1. The command refuses. `solos` checks every move before writing anything: a job someone else holds, a status
    change the lifecycle doesn't allow, an area the executor may not claim, a job that is waiting on someone's answer,
    a review by the agent that did the work, an expensive model chosen by anyone but the owner. A refusal changes
    nothing and says what to do instead.
-2. **Local hooks refuse.** Every space checkout uses the core's git hooks: no secrets in a commit, no hand edits to
+2. Local hooks refuse. Every space checkout uses the core's git hooks: no secrets in a commit, no hand edits to
    job frontmatter, no job files added, moved or deleted by hand, no AI co-author lines, and on public repos no private
    names or unlisted emails (the leak check). Hooks can be skipped with `--no-verify`, so they are a convenience, not
    the guarantee.
-3. **CI checks the history.** On every push, the space's workflow (`templates/space-ci.yml`) runs `solos check` on the
+3. CI checks the history. On every push, the space's workflow (`templates/space-ci.yml`) runs `solos check` on the
    whole space and `solos check --commits` on the pushed commits, then scans them for secrets. This is the layer that
    holds even when an agent skips the hooks.
 
@@ -55,15 +55,15 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 
 ## Limits, stated plainly
 
-- **CI detects; it does not prevent.** A bad push lands, then the run fails and the owner is alerted. Requiring pull
+- CI detects; it does not prevent. A bad push lands, then the run fails and the owner is alerted. Requiring pull
   requests would break the push-as-lock design. Branch protection that blocks force pushes would help, but GitHub's
   free plan offers it only on public repos.
-- **An agent with write access can push anything; it cannot hide who did it.** Every commit is signed by its maker's
+- An agent with write access can push anything; it cannot hide who did it. Every commit is signed by its maker's
   key, and the owner's own checkouts keep the history a force push would rewrite.
-- **The rules check moves, not judgement.** An agent can still do poor work, or decide something it should have asked
+- The rules check moves, not judgement. An agent can still do poor work, or decide something it should have asked
   about. Review is the gate for that: a job with review set does not count as done until the owner approves it, and an
   agent that works without anyone watching gets review by default.
-- **A relay is trusted to quote the owner.** A relayed answer says it was relayed, and the owner's inbox lists every
+- A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.
-- **The owner's machine is trusted.** Owner commits are exempt from most rules; the owner's signing key is the key to
+- The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to
   everything.
