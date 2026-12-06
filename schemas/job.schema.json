@@ -14,6 +14,7 @@
     "project": { "type": "string" },
     "client": { "type": "string" },
     "parent": { "type": "string", "pattern": "^(none|[A-Z]+\\d+)$" },
+    "depends_on": { "type": "string", "pattern": "^(none|[A-Z]+\\d+(, [A-Z]+\\d+)*)$", "description": "Optional. none, or the ids of jobs in the same space this job waits for, comma separated." },
     "priority": { "enum": ["1", "2", "3"] },
     "review": { "type": "string", "description": "none, or the owner." },
     "model": { "type": "string", "description": "Optional. none (the executor's default) or a model name from executors.json." },

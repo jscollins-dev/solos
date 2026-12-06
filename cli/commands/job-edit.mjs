@@ -7,14 +7,15 @@ import { assertModelChoice } from '../lib/models.mjs';
 import { editText } from '../lib/editor.mjs';
 import { getSection } from '../lib/lifecycle.mjs';
 import { findJob } from '../lib/jobs.mjs';
+import { resolveDeps, depValue } from '../lib/deps.mjs';
 
 export const meta = {
-  name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review.',
-  usage: 'solos job edit <id> [--title t] [--next n] [--goal g, or --goal alone to use your editor] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--review|--no-review] [--model m|none [--expensive]]',
+  name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review, depends-on.',
+  usage: 'solos job edit <id> [--title t] [--next n] [--goal g, or --goal alone to use your editor] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--depends-on id,id|none] [--review|--no-review] [--model m|none [--expensive]]',
   booleans: ['review', 'no-review', 'expensive'],
 };
 
-const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review', 'model'];
+const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review', 'model', 'depends-on'];
 
 function checkStatus(id, from, to) {
   if (to === 'done') refuse(`job edit does not finish jobs.`, `solos job done ${id} "<outcome>"`);
@@ -67,6 +68,8 @@ export async function run(ctx) {
       if ('goal' in f) { job.body = setSection(job.body, 'Goal', String(f.goal)); changed.push('goal'); }
       if ('project' in f) { job.set('project', f.project); changed.push('project'); }
       if ('client' in f) { job.set('client', f.client); changed.push('client'); }
+      // Checked here, after the pull, so a cycle made by someone else's edit meanwhile is seen.
+      if ('depends-on' in f) { job.set('depends_on', depValue(resolveDeps(space, f['depends-on'], id))); changed.push('depends_on'); }
       job.touch();
       const files = moveJob(job, jobDir(space, d));
       const text = changed.includes('status') ? `status ${d.status}` : changed.join(', ');
