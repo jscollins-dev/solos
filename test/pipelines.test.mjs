@@ -1,6 +1,7 @@
 // Pipeline files and solos job plan (spec: "Pipelines").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
 import { edit } from './helpers-c.mjs';
@@ -203,4 +204,11 @@ test('an orchestrator holding the parent plans it; work goes to it for review, g
   assert.match(a.run(['job', 'approve', s.preview]).json.error, /Only owner can approve it/);
   ok(o.run(['job', 'approve', s.preview]));
   w.cleanup();
+});
+
+test('the example pipeline in templates/ reads without problems', () => {
+  const text = fs.readFileSync(new URL('../templates/pipeline/README.md', import.meta.url), 'utf8');
+  const p = parsePipeline(text);
+  assert.deepEqual(p.problems, []);
+  assert.equal(p.steps.length, 7);
 });
