@@ -12,6 +12,7 @@
 #   SOLOS_EXECUTORS    space-separated executor users, for example "claude"
 #   SOLOS_CORE_REPO    git URL of the solos core
 #   SOLOS_SWAP_GB      swap size in GB (default 2; 0 for none)
+#   SOLOS_TIMEZONE     the owner's time zone, for example America/New_York (default UTC); job checkpoints are stamped in it
 set -euo pipefail
 
 need() { [ -n "${!1:-}" ] || { echo "Missing $1. See the top of this script." >&2; exit 2; }; }
@@ -24,6 +25,7 @@ base() {
 
   say "Host name: $SOLOS_HOSTNAME"
   hostnamectl set-hostname "$SOLOS_HOSTNAME"
+  timedatectl set-timezone "${SOLOS_TIMEZONE:-UTC}"
 
   say "Packages"
   apt-get update -qq
