@@ -107,6 +107,7 @@ pipeline: none
 project: none
 client: none
 parent: none
+depends_on: none
 priority: 2
 review: none
 updated: 2026-12-05
@@ -125,11 +126,12 @@ claim_session: none
 ## Checkpoints
 ```
 
-Field order is fixed as above. Values are single-line strings. `none` means empty.
+Field order is fixed as above. Values are single-line strings. `none` means empty. `model` and `depends_on` are optional, since older job files lack them.
 
 | Field | Values |
 |---|---|
 | status | `open`, `in-progress`, `waiting`, `blocked`, `review`, `done`, `dropped` |
+| depends_on | `none`, or ids of jobs in the same space this job waits for, as `B10, B11`. Optional: a file without it has none. |
 | priority | `1` (high), `2`, `3` |
 | review | `none`, the owner's name, for example `sam` |
 | waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
@@ -156,6 +158,18 @@ Commands are grouped by who runs them: `solos job <verb>` for what the owner doe
 An agent's `job done` and `end` refuse while its checkout has uncommitted work, so nothing is left behind for the next session; the work goes in its own commits with a `Job:` trailer. Nobody types into an agent's session. `job approve`, and the owner's `job drop`, close the job's tab on the executor's machine. `ask` leaves the job waiting and reserved for the asker (`claim_session: handoff`, the claim time kept) and tells the agent to stop. `job answer` records the answer, sets the job in progress and starts the reserved executor again from its launch entry, as `job work` does; `job return` does the same after a review. A tab left from the earlier session is closed first. `--no-start` only records. `start` or `resume` takes up a reservation with a fresh session; until then, work commands on it are refused.
 
 `job return` sends the job back reserved for its holder (`claim_session: handoff`), so the holder's next `solos start`, or the owner's `solos job work`, takes it up with a fresh session. Done and dropped jobs are not edited; the owner reopens them first.
+
+### Dependencies
+
+`depends_on` lists the jobs a job waits for, so work can run in order (a later `solos job plan` sets it from a pipeline step's `after:`). Set it with `solos job new ... --depends-on B10,B11` (a comma list; the flag may also repeat) or `solos job edit <id> --depends-on B10,B11`, and clear it with `--depends-on none`; edits follow the usual rules (the holder or the owner, or anyone who may claim an unclaimed open job). Refused: an id that is not a job in this space, a job from another space, the job itself, and anything that would make a cycle.
+
+A job is **ready** when every dependency is `done`. A dropped or missing dependency will never be done, so the job is **stuck** until the owner edits its dependencies or reopens the dropped job; wherever it shows, it says so.
+
+- `solos next` claims only ready jobs. `solos start` and `solos job work` refuse an open job that is not ready, naming each unfinished dependency and its status; there is no override, the owner edits the dependencies instead. Taking up a job already under way (a reservation after an ask or a return) is not checked again.
+- `solos job show` lists each dependency with its status (JSON `depends_on`: `[{ id, status }]`, `ready`, `stuck`). `solos jobs` marks unfinished jobs `[not ready: waits on B10]` or `[stuck: B10 dropped]` (JSON `ready`, `stuck`, `waits_on_jobs` per job); `solos jobs --ready` lists only open jobs that are ready.
+- `solos inbox` lists a job reserved for you that is not ready apart from the jobs to start (JSON `not_ready`), and gives the owner each open job that is stuck (kind `stuck`).
+- `solos check` reports a dependency that is not a job id in the space, that does not exist, or that is the job itself, and each cycle once.
+- `solos space prefix` renames the ids in `depends_on` with the jobs.
 
 Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SOLOS job frontmatter",
-  "description": "The flat frontmatter of a job file, as an object of single-line strings (docs/spec.md, \"Job file\"). Field order is fixed as listed in required. `none` means empty. `solos check` also enforces what a schema cannot: id matches the file name and is unique, area is in space.json, parent exists, and the folder matches the status.",
+  "description": "The flat frontmatter of a job file, as an object of single-line strings (docs/spec.md, \"Job file\"). Field order is fixed as listed in required. `none` means empty. `solos check` also enforces what a schema cannot: id matches the file name and is unique, area is in space.json, parent and dependencies exist without cycles, and the folder matches the status.",
   "type": "object",
   "required": ["id", "title", "status", "area", "pipeline", "project", "client", "parent", "priority", "review", "updated", "next", "waiting_on", "claimed_by", "claimed_at", "claim_session"],
   "additionalProperties": false,
