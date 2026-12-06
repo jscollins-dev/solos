@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SOLOS job frontmatter",
-  "description": "The flat frontmatter of a job file, as an object of single-line strings (docs/spec.md, \"Job file\"). Field order is fixed as listed in required. `none` means empty. `solos check` also enforces what a schema cannot: id matches the file name and is unique, area is in space.json, parent and dependencies exist without cycles, and the folder matches the status.",
+  "description": "The flat frontmatter of a job file, as an object of single-line strings (docs/spec.md, \"Job file\"). Field order is fixed as listed in required. `none` means empty. `solos check` also enforces what a schema cannot: id matches the file name and is unique, area is in space.json, parent, dependencies and reviewed jobs exist without cycles, and the folder matches the status.",
   "type": "object",
   "required": ["id", "title", "status", "area", "pipeline", "project", "client", "parent", "priority", "review", "updated", "next", "waiting_on", "claimed_by", "claimed_at", "claim_session"],
   "additionalProperties": false,
@@ -15,6 +15,9 @@
     "client": { "type": "string" },
     "parent": { "type": "string", "pattern": "^(none|[A-Z]+\\d+)$" },
     "depends_on": { "type": "string", "pattern": "^(none|[A-Z]+\\d+(, [A-Z]+\\d+)*)$", "description": "Optional. none, or the ids of jobs in the same space this job waits for, comma separated." },
+    "review_of": { "type": "string", "pattern": "^(none|[A-Z]+\\d+)$", "description": "Optional. none, or the id of the job in the same space whose work this job reviews." },
+    "step": { "type": "string", "description": "Optional. none, or the pipeline step solos job plan made this job from." },
+    "gate": { "enum": ["none", "owner", "ship"], "description": "Optional. A gate job is reviewed by the owner." },
     "priority": { "enum": ["1", "2", "3"] },
     "review": { "type": "string", "description": "none, or the owner." },
     "model": { "type": "string", "description": "Optional. none (the executor's default) or a model name from executors.json." },

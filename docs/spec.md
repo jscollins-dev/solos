@@ -108,6 +108,7 @@ project: none
 client: none
 parent: none
 depends_on: none
+review_of: none
 priority: 2
 review: none
 updated: 2026-12-05
@@ -126,12 +127,15 @@ claim_session: none
 ## Checkpoints
 ```
 
-Field order is fixed as above. Values are single-line strings. `none` means empty. `model` and `depends_on` are optional, since older job files lack them.
+Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step` and `gate` are optional, since older job files lack them.
 
 | Field | Values |
 |---|---|
 | status | `open`, `in-progress`, `waiting`, `blocked`, `review`, `done`, `dropped` |
 | depends_on | `none`, or ids of jobs in the same space this job waits for, as `B10, B11`. Optional: a file without it has none. |
+| review_of | `none`, or the id of the job in the same space whose work this job reviews, as `B10`. Optional. |
+| step | `none`, or the pipeline step this job was planned from (`solos job plan`). Optional. |
+| gate | `none`, `owner` or `ship`: the job's review is the owner's, never an orchestrator's. Optional. |
 | priority | `1` (high), `2`, `3` |
 | review | `none`, the owner's name, for example `sam` |
 | waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
@@ -163,13 +167,40 @@ An agent's `job done` and `end` refuse while its checkout has uncommitted work, 
 
 `depends_on` lists the jobs a job waits for, so work can run in order (a later `solos job plan` sets it from a pipeline step's `after:`). Set it with `solos job new ... --depends-on B10,B11` (a comma list; the flag may also repeat) or `solos job edit <id> --depends-on B10,B11`, and clear it with `--depends-on none`; edits follow the usual rules (the holder or the owner, or anyone who may claim an unclaimed open job). Refused: an id that is not a job in this space, a job from another space, the job itself, and anything that would make a cycle.
 
-A job is **ready** when every dependency is `done`. A dropped or missing dependency will never be done, so the job is **stuck** until the owner edits its dependencies or reopens the dropped job; wherever it shows, it says so.
+`review_of` names the one job whose work this job reviews (a later `solos job plan` sets it from a step's `review_of:`). Set it with `solos job new ... --review-of B10` or `solos job edit <id> --review-of B10|none`, under the same rules and refusals as `--depends-on`; cycles are checked through both fields together.
+
+A job is **ready** when every dependency is `done` and, for a review, the job it reviews is in `review` or `done` (the work exists to be looked at). A dropped or missing dependency or reviewed job will never get there, so the job is **stuck** until the owner edits its dependencies or reopens the dropped job; wherever it shows, it says so. One rule serves `next`, `start`, `job work`, `jobs`, `job show` and `inbox` (`cli/lib/deps.mjs`).
+
+**A different worker.** An executor may not claim, be reserved (`job work`) or be handed (`handoff`) a review of a job it worked on: one it holds or held, as the job file shows (`claimed_by`, its checkpoints, `done` lines and questions, and `reserved`, `handoff` and `taken` lines naming it). `solos next` skips such reviews; `start` refuses, saying why. The owner is exempt.
 
 - `solos next` claims only ready jobs. `solos start` and `solos job work` refuse an open job that is not ready, naming each unfinished dependency and its status; there is no override, the owner edits the dependencies instead. Taking up a job already under way (a reservation after an ask or a return) is not checked again.
-- `solos job show` lists each dependency with its status (JSON `depends_on`: `[{ id, status }]`, `ready`, `stuck`). `solos jobs` marks unfinished jobs `[not ready: waits on B10]` or `[stuck: B10 dropped]` (JSON `ready`, `stuck`, `waits_on_jobs` per job); `solos jobs --ready` lists only open jobs that are ready.
+- `solos job show` lists each dependency with its status (JSON `depends_on`: `[{ id, status }]`, `review_of`: `{ id, status }` or null, `ready`, `stuck`), and for a parent, its children with their status (JSON `children`: `[{ id, title, status, step, holder }]`). `solos jobs` marks a review `[review of B10]`. `solos jobs` marks unfinished jobs `[not ready: waits on B10]` or `[stuck: B10 dropped]` (JSON `ready`, `stuck`, `waits_on_jobs` per job); `solos jobs --ready` lists only open jobs that are ready.
 - `solos inbox` lists a job reserved for you that is not ready apart from the jobs to start (JSON `not_ready`), and gives the owner each open job that is stuck (kind `stuck`).
-- `solos check` reports a dependency that is not a job id in the space, that does not exist, or that is the job itself, and each cycle once.
-- `solos space prefix` renames the ids in `depends_on` with the jobs.
+- `solos check` reports a dependency or reviewed job that is not a job id in the space, that does not exist, or that is the job itself, a `gate` other than none, owner or ship, and each cycle once.
+- `solos space prefix` renames the ids in `depends_on` and `review_of` with the jobs.
+
+### Pipelines
+
+A pipeline is a folder `areas/<area>/pipelines/<name>/README.md` (name: lowercase letters, digits, dashes). Its frontmatter has a `title:` and a `steps:` list, one step per line in flow-map style; its body says how each step is done. `templates/pipeline/README.md` is an example.
+
+```yaml
+---
+title: Move a site to a new stack
+steps:
+  - { id: archive, title: Archive the old site }
+  - { id: build, title: Build the new site, after: [archive], model: sonnet }
+  - { id: code-review, title: Code review, review_of: build }
+  - { id: preview, title: Send the preview to the client, after: [code-review], gate: owner }
+---
+```
+
+A step has `id` (lowercase letters, digits, dashes; unique in the file), `title`, and optionally `after: [ids]`, `review_of: <id>`, `gate: owner|ship` and `model`. This is not general YAML: a comma ends a value only where a `key:` follows, so titles may hold commas; quote a title holding `, word:`. `after` and `review_of` name steps in the same file, and steps may not wait on each other in a cycle. `solos check` reports every problem in every pipeline file in the space as `path:line: problem`, and a pipeline folder without a README.md.
+
+A job uses a pipeline from its own area: `solos job new ... --pipeline <name>` or `solos job edit <id> --pipeline <name>|none` (refused if there is no such pipeline in the area).
+
+`solos job plan <id> [--expensive]` (the job's holder or the owner; needs a push) creates one child job per step, in one commit with event `planned` on the parent and ids allocated together, and prints a table of id, step, depends on, review of and gate. Each child has `parent` the job; the parent's area, client, project, priority and `pipeline`; `title` from the step; `depends_on` from `after` and `review_of` from `review_of` (as the children's ids); `step` the step id; `gate` from the step; `model` from the step (checked as `--model` is, so an expensive one needs the owner and `--expensive`); and a goal naming the step and the pipeline file. `review` is set to the owner on gate steps and on steps another step reviews, so that work stops in `review` where its reviewers can see it; at `job done` routing sends a reviewed step to the parent's holder (below), but a gate always to the owner. `gate: ship` is recorded for `solos ship` and otherwise behaves as `owner` for now.
+
+Planning again adds only steps that no child of the job (in any status, dropped included) has as its `step`, so a pipeline that gained a step can be planned again; new steps depend on the existing children's ids. Existing children are not changed when their step changes. A pipeline file with problems is refused whole, listing them; so are a job with no pipeline, one not in the job's area, and a finished job. Each child's `solos context` includes the pipeline file (from `pipeline`), and a review's includes the title, status, goal and last line of the work it reviews.
 
 Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
 
@@ -197,7 +228,7 @@ Session: <claim session or none>
 Via: solos
 ```
 
-Events: `created`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
+Events: `created`, `planned`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
 
 Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
 
@@ -207,7 +238,7 @@ Review for unwatched executors. `job work` for an executor with no launch entry 
 
 Relays. The owner may name executors in `space.json` as `"relays": ["muse@server"]`: agents the owner talks to elsewhere, such as a chat, that may write down the owner's answers. A relay runs `solos job answer <id> "<the owner's words>" --relayed-from <owner>` on a question put to the owner; the history reads `muse@server (answer): relayed from sam: ...` and the commit carries `Relayed-for: sam`. A relay records answers only, never approvals, returns, drops or takes, and does not start other executors: a reserved job it answered for someone else is started by the owner (`job work`) or picked up by an executor that polls. The owner's `solos inbox` lists the answers relays recorded for them since they last ran it (JSON `relayed`, from the `Relayed-for:` commits), so a misquote is seen. When the owner is in the conversation while an agent works, the agent asks there and records the reply in a checkpoint; `solos ask` is for when nobody is there.
 
-Routing. A child job reports to whoever holds its parent, when that is not the owner (an orchestrator): its questions go there (`waiting_on`), and so does its review (`review` is set to the reviewer at `job done`). That holder may `job answer`, `job approve` and `job return` it; the owner always may too. Their answers, returns and approvals are written into the job's checkpoints with their name, so the owner sees them at review. Without such a parent, everything goes to the owner.
+Routing. A child job reports to whoever holds its parent, when that is not the owner (an orchestrator): its questions go there (`waiting_on`), and so does its review (`review` is set to the reviewer at `job done`). That holder may `job answer`, `job approve` and `job return` it; the owner always may too. Their answers, returns and approvals are written into the job's checkpoints with their name, so the owner sees them at review. Without such a parent, everything goes to the owner. Gate jobs (`gate: owner` or `ship`) are reviewed by the owner even under an orchestrator.
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
 
@@ -234,7 +265,7 @@ A failing check fails the CI run, and GitHub notifies the owner.
 
 ## Pushing
 
-- **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `job answer`, `end`, `handoff`, `job take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
+- **Needs a push** (refused without one): anything that changes a claim or status: `job new` and `job plan` (id allocation), `start`, `next`, `ask`, `job answer`, `end`, `handoff`, `job take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
 - **Queues offline:** `checkpoint`, `note`, `job edit` without `--status`. If the push fails, the commit stays local and the command says to run `solos sync`.
 - **Push procedure:** `git pull --rebase`, then push. On rejection: pull with rebase, re-check the precondition (for example, the claim is still free or still ours), redo the change if the rebase conflicted, push again. Up to 5 tries. If a precondition fails after a pull, the local commit is undone (`git reset --hard` to the remote) and the command refuses.
 
