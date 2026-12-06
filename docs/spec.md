@@ -137,7 +137,7 @@ Field order is fixed as above; `step` and `gate`, written only on jobs `solos jo
 | step | `none`, or the pipeline step this job was planned from (`solos job plan`). Optional. |
 | gate | `none`, `owner` or `ship`: the job's review is the owner's, never an orchestrator's. Optional. |
 | priority | `1` (high), `2`, `3` |
-| review | `none`, the owner's name, for example `sam` |
+| review | `none`, the owner's name, for example `sam`; or, once a child job is submitted, the executor holding its parent (see Routing) |
 | waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
 | claimed_by / claimed_at / claim_session | all `none`, or all set. Only `in-progress`, `waiting`, `blocked`, `review` jobs may be claimed. |
 

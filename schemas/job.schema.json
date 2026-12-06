@@ -19,7 +19,7 @@
     "step": { "type": "string", "description": "Optional. none, or the pipeline step solos job plan made this job from." },
     "gate": { "enum": ["none", "owner", "ship"], "description": "Optional. A gate job is reviewed by the owner." },
     "priority": { "enum": ["1", "2", "3"] },
-    "review": { "type": "string", "description": "none, or the owner." },
+    "review": { "type": "string", "description": "none, the owner, or the executor a child job's review is routed to (the holder of its parent)." },
     "model": { "type": "string", "description": "Optional. none (the executor's default) or a model name from executors.json." },
     "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
     "next": { "type": "string" },

@@ -192,6 +192,7 @@ test('an orchestrator holding the parent plans it; work goes to it for review, g
   assert.equal(ok(b.run(['next'])).id, s.build);
   ok(b.run(['checkpoint', s.build, 'Built'])); ok(b.run(['job', 'done', s.build, 'Built']));
   assert.equal(ok(o.run(['job', 'show', s.build])).job.review, 'alpha@m1', 'the orchestrator reviews the work');
+  assert.deepEqual(ok(o.run(['check'])).problems, [], 'a review routed to the orchestrator is valid');
   assert.match(b.run(['start', s['code-review']]).json.error, /needs a different worker/);
   g.git('pull', '-q');
   assert.equal(ok(g.run(['next'])).id, s['code-review'], 'the review is ready once the work is in review');

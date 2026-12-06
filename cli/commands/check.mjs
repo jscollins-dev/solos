@@ -61,7 +61,8 @@ function checkJob(space, file, d, order, body, all, add) {
   if ('status' in d && !STATUSES.includes(d.status)) p(`status "${d.status}" is not one of ${STATUSES.join(', ')}`);
   if ('priority' in d && !['1', '2', '3'].includes(d.priority)) p(`priority "${d.priority}" is not 1, 2 or 3`);
   if ('gate' in d && !['none', 'owner', 'ship'].includes(d.gate)) p(`gate "${d.gate}" is not none, owner or ship`);
-  if ('review' in d && d.review !== 'none' && d.review !== space.owner) p(`review "${d.review}" is not none or ${space.owner}`);
+  // A child's review is routed to the executor holding its parent (an orchestrator) at job done.
+  if ('review' in d && d.review !== 'none' && d.review !== space.owner && !space.executors[d.review]) p(`review "${d.review}" is not none, ${space.owner} or an executor in executors.json`);
   const waits = d.status === 'waiting' || d.status === 'blocked';
   if (waits && (!d.waiting_on || d.waiting_on === 'none')) p(`status ${d.status} needs waiting_on set`);
   if (!waits && d.waiting_on && d.waiting_on !== 'none') p(`waiting_on is set but status is ${d.status}`);
