@@ -7,6 +7,7 @@ import { today } from '../lib/config.mjs';
 import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { checkCommits } from '../lib/signers.mjs';
 import { depIds, reviewOf, waitIds, findCycle } from '../lib/deps.mjs';
+import { pipelineFiles, readPipeline } from '../lib/pipeline.mjs';
 
 export const meta = {
   name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits.',
@@ -152,6 +153,7 @@ export async function run(ctx) {
   for (const { file, data } of jobs)
     if (data.parent && data.parent !== 'none' && !seen.has(data.parent)) add(path.relative(space.root, file), `parent ${data.parent} does not exist`);
   checkDeps(space, jobs, seen, add);
+  for (const rel of pipelineFiles(space)) for (const p of readPipeline(space, rel).problems) add(p.at, p.problem);
 
   const ids = jobs.map(j => (j.data.id || '').slice(space.prefix.length)).filter(n => /^\d+$/.test(n)).map(Number);
   const idFile = space.file('.solos', 'next-id');
