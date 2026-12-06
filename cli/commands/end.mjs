@@ -3,13 +3,14 @@ import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { findJob } from '../lib/jobs.mjs';
 import { refuse } from '../lib/errors.mjs';
-import { idAndText, assertHolder, sinceClaim, escapeRe, removeClaim } from '../lib/session.mjs';
+import { idAndText, assertHolder, sinceClaim, escapeRe, removeClaim, assertCommitted } from '../lib/session.mjs';
 
 export const meta = { name: 'end', summary: 'Releases a job you hold, after at least one checkpoint.', usage: 'solos end [<id>]' };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
   const { id } = idAndText(space, exec, args._);
+  if (!space.isOwner(exec)) assertCommitted(space, id);
   const { pushed, result } = await transact(space, {
     needsPush: true,
     attempt: () => {

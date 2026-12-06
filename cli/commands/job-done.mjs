@@ -3,6 +3,8 @@ import { listJobs, assertTransition, OPEN_STATUSES } from '../lib/jobs.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { removeClaim } from '../lib/claims.mjs';
 import { changeJob, assertHolderOrOwner, hasCheckpointSinceClaim } from '../lib/lifecycle.mjs';
+import { assertCommitted } from '../lib/session.mjs';
+import { normalizeId } from '../lib/jobs.mjs';
 
 export const meta = { name: 'job done', summary: 'Finishes a job (or submits it for review when review is set).', usage: 'solos job done <id> "<outcome>"' };
 
@@ -11,6 +13,7 @@ export async function run(ctx) {
   const outcome = args._.slice(1).join(' ').trim();
   if (!args._[0] || !outcome) usage('Say what came of the job.', meta.usage);
   const owner = space.isOwner(exec);
+  if (!owner) assertCommitted(space, normalizeId(space, args._[0]));
   const { job, event, pushed } = await changeJob(ctx, args._[0], {
     apply: job => {
       const d = job.data;
@@ -34,7 +37,7 @@ export async function run(ctx) {
   out.set('id', d.id).set('status', d.status).set('path', job.rel).set('pushed', pushed);
   if (event === 'review') {
     out.line(`Submitted ${space.name}/${d.id} for review by ${space.owner}. You still hold it.`);
-    out.next('Wait for the owner to approve or return it', 'solos jobs --open --mine');
+    out.next(`stop here: ${space.owner} approves it, or returns it and solos starts you again with what to fix`);
   } else {
     out.line(`Done: ${space.name}/${d.id}: ${d.title}`).line(`File: ${job.rel}`);
     out.next('solos jobs --open');

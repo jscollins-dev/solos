@@ -125,3 +125,12 @@ export const sinceClaim = (space, job) => linesSince(space, job, d => d.claimed_
 export const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export { readClaim, writeClaim, removeClaim };
+
+// Work left uncommitted in the checkout would be lost to the next session, so finishing or ending refuses it.
+export function assertCommitted(space, id) {
+  const st = git(space.root, ['status', '--porcelain', '--untracked-files=all'], { allowFail: true });
+  if (!st) return;
+  const files = st.split('\n').map(l => l.slice(3)).filter(Boolean);
+  refuse(`Uncommitted work in ${space.name}: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}.`,
+    `Commit what belongs to the job, ending the message with a "Job: ${id}" trailer, and remove anything that should not be kept. Then run this again.`);
+}

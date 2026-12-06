@@ -162,3 +162,19 @@ test('the id may be left out with exactly one local claim, not with several', ()
   assert.equal(several.code, 2); assert.match(several.json.error, new RegExp(`${id}, ${id2}`));
   w.cleanup();
 });
+
+test('job done and end refuse while the agent has uncommitted work', () => {
+  const { w, a, id } = claimed();
+  fs.mkdirSync(path.join(a.space, 'drafts'), { recursive: true });
+  fs.writeFileSync(path.join(a.space, 'drafts', 'page.html'), '<p>hi</p>\n');
+  assert.equal(a.run(['checkpoint', id, 'Drafted the page']).code, 0);
+  let r = a.run(['job', 'done', id, 'Drafted']);
+  assert.equal(r.code, 1); assert.match(r.json.error, /Uncommitted work in test: drafts\/page.html/); assert.match(r.json.fix, new RegExp(`Job: ${id}`));
+  r = a.run(['end', id]);
+  assert.equal(r.code, 1); assert.match(r.json.error, /Uncommitted work/);
+  a.git('add', 'drafts/page.html'); a.git('commit', '-q', '-m', `Add the page\n\nJob: ${id}`);
+  r = a.run(['job', 'done', id, 'Drafted']);
+  assert.equal(r.code, 0, r.stdout);
+  assert.match(a.git('log', 'origin/main', '--format=%s', '-3'), /Add the page/, 'the work commit was pushed with the status change');
+  w.cleanup();
+});
