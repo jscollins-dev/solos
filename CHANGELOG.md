@@ -1,0 +1,65 @@
+# Changelog
+
+Each space pins the core version it was checked against (`"core"` in `space.json`), and its CI runs that tag.
+
+## 0.6.1 (2026-12-06)
+
+- A push the remote refuses for good (no write access, a missing repo, a rule on the remote) now fails at once with
+  the remote's reason and undoes the commit, instead of retrying and saying "Push kept failing".
+- Space CI fails any force push: history should never be rewritten, and private repos on GitHub's free plan cannot
+  block it.
+- `demo/race.sh`: two agents start the same job at the same moment, one wins and one is refused.
+- `docs/security.md`: who can do what, the three layers that enforce it, and the limits.
+
+## 0.6.0 (2026-12-06)
+
+- `review_of`: a job that reviews another job's work. It is ready once that work is in review or done, and an agent
+  may not review a job it worked on.
+- Pipeline files (`areas/<area>/pipelines/<name>/README.md`): steps with `after`, `review_of` and an optional owner or
+  ship `gate`. `solos check` reports their problems by line.
+- `solos job plan <id>`: one child job per pipeline step, wired together, in one commit. Planning again adds only new
+  steps.
+- Fixed: `solos check` refused a review routed to an orchestrator.
+
+## 0.5.0 (2026-12-06)
+
+- `depends_on`: jobs that wait for other jobs. `next`, `start` and `job work` take only ready jobs; a job whose
+  dependency was dropped is shown as stuck, with the fix. `solos check` reports missing dependencies and cycles.
+
+## 0.4.1 (2026-12-06)
+
+- A job waiting on someone's answer moves on only through that answer, in the command and in CI.
+- `job work` sets review on jobs for executors that work unwatched.
+- The owner's inbox lists answers relayed for them since they last looked.
+
+## 0.4.0 (2026-12-06)
+
+- Relays: an executor the owner names may record the owner's answer given in a chat app, marked as relayed. Answers
+  only; approvals stay the owner's.
+
+## 0.3.1 (2026-12-06)
+
+- `inbox` lists the jobs you hold apart from what waits for you, so a wake hook does not start a second worker.
+- `start` says whether it made a new claim or took up a reservation; `setup` points git at each space's signers.
+
+## 0.3.0 (2026-12-06)
+
+- CI catches commits that skip the hooks: a taken claim, work with no job, a forged `Via: solos` commit.
+
+## 0.2.1 (2026-12-06)
+
+- `freeze` works from any folder, and a local edit can no longer lift a freeze.
+
+## 0.2.0 (2026-12-06)
+
+- Signed commits checked in CI (`solos check --commits`), and the core's own tests on every push.
+- `For:` trailers and `solos inbox`: who acts next, for agents that poll.
+- `solos job work`: reserve a job for an executor and start it in a Rex tab on its machine.
+- A model per job, with the owner's say over expensive models.
+- `ask` stops the agent; `job answer` and `job return` start it again with what to do.
+- The leak check for public repos, `solos update`, the server setup script, and fixes from the first walkthroughs.
+
+## 0.1.0 (2026-12-05)
+
+- The first core: the job lifecycle, claims, checkpoints, ask and answer, review, freeze, offline queueing, commit
+  hooks with a secret scan, `check`, `context`, `bulletin`, `setup` and `doctor`.

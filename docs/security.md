@@ -1,0 +1,69 @@
+# Security model
+
+SOLOS lets AI agents do real work in a business's repos. This page says what an agent can and cannot do, what
+enforces it, and where the limits are. The rules themselves are in `spec.md` ("Signatures", "Public repos and the leak
+check").
+
+## Who is who
+
+- **The owner** decides: who may work where, what counts as done, what ships. One person.
+- **Executors** do the work: AI agents (each its own Linux user on a server, with its own keys) and the owner's own
+  machines. Each has a name like `claude@server` and an entry in the space's `executors.json` saying which areas it may
+  claim and how many jobs it may hold at once.
+- **The remote** (GitHub) holds each space. A push to it is the lock on a job, and its CI is the after-the-fact check.
+
+## Three layers
+
+1. **The command refuses.** `solos` checks every move before writing anything: a job someone else holds, a status
+   change the lifecycle doesn't allow, an area the executor may not claim, a job that is waiting on someone's answer,
+   a review by the agent that did the work, an expensive model chosen by anyone but the owner. A refusal changes
+   nothing and says what to do instead.
+2. **Local hooks refuse.** Every space checkout uses the core's git hooks: no secrets in a commit, no hand edits to
+   job frontmatter, no job files added, moved or deleted by hand, no AI co-author lines, and on public repos no private
+   names or unlisted emails (the leak check). Hooks can be skipped with `--no-verify`, so they are a convenience, not
+   the guarantee.
+3. **CI checks the history.** On every push, the space's workflow (`templates/space-ci.yml`) runs `solos check` on the
+   whole space and `solos check --commits` on the pushed commits, then scans them for secrets. This is the layer that
+   holds even when an agent skips the hooks.
+
+## What CI enforces on every pushed commit
+
+Commits are verified against `allowed_signers` as it stood before the push, so a push cannot authorise a key it adds.
+
+- Signed, with a good signature from a listed key; an `Executor:` trailer names that same signer.
+- A hand commit (anything not made by the command) names a job its signer holds.
+- Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
+- A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
+- A commit marked `Via: solos` touches only job files, and changes a job's frontmatter only if its signer holds that
+  job, holds its parent (an orchestrator), or is claiming a job nobody held. `Via: solos` can be typed by hand; this
+  rule bounds what a forged one can do, and the signature still says who made it.
+- An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
+  answer changes.
+- An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
+  their answer.
+- A force push fails the run: history should never be rewritten.
+
+## Keys and access
+
+- Each executor has its own SSH deploy key per repo: write access to the spaces it works in, read-only to the
+  owner's private config repo. It never sees the other spaces.
+- Each executor signs with its own SSH key; the owner adds the public half to `allowed_signers`.
+- The freeze list lives in the config repo and is read from the remote, so an agent cannot lift a freeze by editing
+  its local copy, and cannot push to the config repo at all.
+- Secrets are never stored in a space. They come from a secrets manager at run time; the secret scan runs in the
+  commit hook and again in CI.
+
+## Limits, stated plainly
+
+- **CI detects; it does not prevent.** A bad push lands, then the run fails and the owner is alerted. Requiring pull
+  requests would break the push-as-lock design. Branch protection that blocks force pushes would help, but GitHub's
+  free plan offers it only on public repos.
+- **An agent with write access can push anything; it cannot hide who did it.** Every commit is signed by its maker's
+  key, and the owner's own checkouts keep the history a force push would rewrite.
+- **The rules check moves, not judgement.** An agent can still do poor work, or decide something it should have asked
+  about. Review is the gate for that: a job with review set does not count as done until the owner approves it, and an
+  agent that works without anyone watching gets review by default.
+- **A relay is trusted to quote the owner.** A relayed answer says it was relayed, and the owner's inbox lists every
+  one since they last looked, but nothing can compare it with the chat it came from.
+- **The owner's machine is trusted.** Owner commits are exempt from most rules; the owner's signing key is the key to
+  everything.
