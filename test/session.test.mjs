@@ -62,9 +62,9 @@ test('ask, then the owner answers from a stale checkout, then resume shows it in
   assert.equal(q.code, 0, q.stderr);
   assert.equal(field(a, id, 'status'), 'waiting'); assert.equal(field(a, id, 'waiting_on'), 'owner');
   assert.equal(field(a, id, 'next'), 'Answer: Which provider?'); assert.equal(field(a, id, 'claimed_by'), 'alpha@m1');
-  const bad = a.run(['answer', id, 'Myself']);
+  const bad = a.run(['job', 'answer', id, 'Myself']);
   assert.equal(bad.code, 1); assert.match(bad.json.error, /Only owner/);
-  const ans = o.run(['answer', id, 'Use the first one']);
+  const ans = o.run(['job', 'answer', id, 'Use the first one']);
   assert.equal(ans.code, 0, ans.stderr); assert.equal(ans.json.status, 'in-progress');
   const r = a.run(['resume', id]);
   assert.equal(r.code, 0, r.stderr); assert.equal(r.json.status, 'in-progress');
@@ -139,13 +139,13 @@ test('handoff reserves the job; the target starts it and a third machine cannot'
 
 test('take: the owner moves the claim; a non-owner is refused', () => {
   const { w, a, id } = claimed(); const b = w.machine('beta@m2'); const o = w.machine('owner');
-  const r = b.run(['take', id, 'Stuck']);
+  const r = b.run(['job', 'take', id, 'Stuck']);
   assert.equal(r.code, 1); assert.match(r.json.error, /Only owner/);
-  const t = o.run(['take', id, 'Needs a decision']);
+  const t = o.run(['job', 'take', id, 'Needs a decision']);
   assert.equal(t.code, 0, t.stderr); assert.equal(t.json.from, 'alpha@m1'); assert.equal(t.json.claimed_by, 'owner');
   assert.match(o.read(findPath(o, id)), /owner \(taken\): by the owner, from alpha@m1: Needs a decision/);
   assert.equal(o.run(['checkpoint', 'Decided']).code, 0, 'the owner holds it locally now');
-  const t2 = o.run(['take', id, 'Your turn', '--to', 'beta@m2']);
+  const t2 = o.run(['job', 'take', id, 'Your turn', '--to', 'beta@m2']);
   assert.equal(t2.code, 0, t2.stderr);
   assert.equal(b.run(['start', id]).code, 0);
   pull(a); assert.equal(a.run(['checkpoint', 'Mine?']).code, 2, 'stale local record is dropped');

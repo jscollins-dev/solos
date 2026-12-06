@@ -132,14 +132,18 @@ Status transitions (anything else is refused):
 | open | in-progress | `start`, `next` |
 | in-progress | waiting | `ask`, `job edit --status waiting --waiting-on <who>` |
 | in-progress | blocked | `job edit --status blocked --waiting-on <what>` |
-| waiting, blocked | in-progress | `answer` (owner), `resume`, `job edit --status in-progress` |
-| waiting, blocked | open | `answer` (owner) on a job nobody holds |
+| waiting, blocked | in-progress | `job answer` (owner), `resume`, `job edit --status in-progress` |
+| waiting, blocked | open | `job answer` (owner) on a job nobody holds |
 | in-progress | review | `job done` when `review` is set |
 | review | done | `job approve` (owner) |
 | review | in-progress | `job return` (owner) |
 | open, in-progress, waiting, blocked | done | `job done` (no review) |
 | open, in-progress, waiting, blocked, review | dropped | `job drop` |
 | done, dropped | open | `job reopen` (owner) |
+
+Commands are grouped by who runs them: `solos job <verb>` for what the owner does to jobs (`new`, `edit`, `show`, `work`, `answer`, `approve`, `return`, `drop`, `reopen`, `take`), plain `solos <verb>` for the steps an agent runs while working (`start`, `context`, `resume`, `checkpoint`, `ask`, `end`, `handoff`).
+
+Nobody types into an agent's session. `ask` leaves the job waiting and reserved for the asker (`claim_session: handoff`, the claim time kept) and tells the agent to stop. `job answer` records the answer, sets the job in progress and starts the reserved executor again from its launch entry, as `job work` does; `job return` does the same after a review. A tab left from the earlier session is closed first. `--no-start` only records. `start` or `resume` takes up a reservation with a fresh session; until then, work commands on it are refused.
 
 `job return` sends the job back reserved for its holder (`claim_session: handoff`), so the holder's next `solos start`, or the owner's `solos job work`, takes it up with a fresh session. Done and dropped jobs are not edited; the owner reopens them first.
 
@@ -177,7 +181,7 @@ No commit in a space carries a `Co-Authored-By` line for an AI agent: the author
 
 ## Pushing
 
-- **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `answer`, `end`, `handoff`, `take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
+- **Needs a push** (refused without one): anything that changes a claim or status: `job new` (id allocation), `start`, `next`, `ask`, `job answer`, `end`, `handoff`, `job take`, `job done/drop/reopen/approve/return`, `job edit --status`, `freeze`, `unfreeze`.
 - **Queues offline:** `checkpoint`, `note`, `job edit` without `--status`. If the push fails, the commit stays local and the command says to run `solos sync`.
 - **Push procedure:** `git pull --rebase`, then push. On rejection: pull with rebase, re-check the precondition (for example, the claim is still free or still ours), redo the change if the rebase conflicted, push again. Up to 5 tries. If a precondition fails after a pull, the local commit is undone (`git reset --hard` to the remote) and the command refuses.
 

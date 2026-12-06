@@ -73,3 +73,27 @@ test('job work for an executor with no launch entry only reserves', () => {
   assert.match(r.json.next.join(' '), new RegExp(`solos start ${id}`));
   w.cleanup();
 });
+
+test('ask stops the agent; job answer and job return start it again in a fresh tab, closing the old one', () => {
+  const { w, o, a, rex, id, work } = setup();
+  assert.equal(o.run(['job', 'edit', id, '--review']).code, 0);
+  assert.equal(work([id]).code, 0);
+  const ok = r => assert.equal(r.code, 0, r.stdout + r.stderr);
+  ok(a.run(['start', id]));
+  const q = a.run(['ask', id, 'Blog too?']);
+  ok(q); assert.match(q.json.next.join(' '), /stop here/);
+  assert.equal(a.run(['checkpoint', id, 'still here']).code, 1, 'the asking session no longer holds the job');
+  const before = rex.calls().length;
+  const env = { SOLOS_REX: rex.bin };
+  const ans = o.run(['job', 'answer', id, 'Main page only'], { env });
+  ok(ans); assert.equal(ans.json.launched, true);
+  const win = rex.calls().slice(before).find(c => c.includes('new') && c.includes('window'));
+  assert.ok(win, 'a new tab was opened'); assert.match(win.at(-1), new RegExp(`solos start ${id}`));
+  const s = a.run(['start', id]);
+  ok(s); assert.equal(s.json.job.status, 'in-progress');
+  ok(a.run(['checkpoint', id, 'Wrote the report']));
+  ok(a.run(['job', 'done', id, 'Report written']));
+  const ret = o.run(['job', 'return', id, 'Shorter please'], { env });
+  ok(ret); assert.equal(ret.json.launched, true);
+  w.cleanup();
+});

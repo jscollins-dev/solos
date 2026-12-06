@@ -1,11 +1,11 @@
-// solos resume [<id>]: pick a held job back up. Shows where it stands; repairs the local claim record;
+// solos resume [<id>]: pick a held (or reserved) job back up. Shows where it stands; repairs the local claim record;
 // a waiting or blocked job that has been answered goes back to in-progress.
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { findJob } from '../lib/jobs.mjs';
 import { git } from '../lib/git.mjs';
 import { refuse, SolosError } from '../lib/errors.mjs';
-import { idAndText, refresh, refuseHeld, linesSince, sinceClaim, readClaim, writeClaim } from '../lib/session.mjs';
+import { idAndText, refresh, refuseHeld, linesSince, sinceClaim, readClaim, writeClaim, claimJob } from '../lib/session.mjs';
 
 export const meta = { name: 'resume', summary: 'Shows a job you hold and picks it back up.', usage: 'solos resume [<id>]' };
 
@@ -19,7 +19,8 @@ export async function run(ctx) {
   let job = findJob(space, id); let d = job.data;
   if (!job.claimed) refuse(`Nobody holds ${id}.`, `solos start ${id} to claim it.`);
   if (d.claimed_by !== exec) refuseHeld(job);
-  if (d.claim_session === 'handoff') refuse(`${id} was handed to you but not started yet.`, `solos start ${id}`);
+  // Reserved for you (after your own ask, a return, or a handoff): take it up with a fresh session, as start does.
+  if (d.claim_session === 'handoff') { await claimJob(space, exec, id); job = findJob(space, id); d = job.data; }
 
   const rec = readClaim(space.name, id);
   if (!rec || rec.session !== d.claim_session)

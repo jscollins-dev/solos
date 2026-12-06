@@ -13,7 +13,7 @@ export function refuseHeld(job) {
   const last = job.lastCheckpoint();
   throw new SolosError(`${d.id} is claimed by ${d.claimed_by} (session ${d.claim_session}) since ${d.claimed_at}.` +
     (last ? `\nLast checkpoint: ${last}` : ''), {
-    fix: `pick another job (solos jobs --open), leave the holder a note (solos note ${d.id} "..."), or the owner can move it (solos take ${d.id} "<why>").`,
+    fix: `pick another job (solos jobs --open), leave the holder a note (solos note ${d.id} "..."), or the owner can move it (solos job take ${d.id} "<why>").`,
   });
 }
 
@@ -35,12 +35,13 @@ export async function claimJob(space, exec, idArg) {
         refuse(`${d.id} is ${d.status}, not open.`, d.status === 'done' || d.status === 'dropped' ? `The owner can reopen it: solos job reopen ${d.id} "<why>".` : `solos resume ${d.id} if it is yours, or solos who to see who holds it.`);
       space.assertCanClaim(exec, d.area);
       if (d.status === 'open') job.set('status', 'in-progress');
-      job.claim(exec, session, at).touch();
+      // Taking up your own reservation (after an ask) keeps the original claim time, so 'since the claim' still covers the answer.
+      job.claim(exec, session, handoff && d.claimed_at !== 'none' && d.claimed_by === exec ? d.claimed_at : at).touch();
       return { job, files: [job.save()], message: message('claimed', { id: d.id, area: d.area, space: space.name, executor: exec, session }) };
     },
   });
   const job = result.job;
-  writeClaim(space.name, { id: job.id, space: space.name, executor: exec, session, claimed_at: at });
+  writeClaim(space.name, { id: job.id, space: space.name, executor: exec, session, claimed_at: job.data.claimed_at });
   return { job, session, pushed };
 }
 
@@ -88,6 +89,7 @@ function myOnlyClaim(space, exec) {
 
 export function assertHolder(job, exec) {
   const d = job.data;
+  if (d.claimed_by === exec && d.claim_session === 'handoff') refuse(`${d.id} is reserved for you but not started.`, `\`solos start ${d.id}\` (or \`solos resume ${d.id}\`) first.`);
   if (d.claimed_by === exec) return;
   if (job.claimed) refuse(`${d.id} is held by ${d.claimed_by}, not you.`, '`solos who` shows who holds what; leave the holder a note with `solos note`.');
   refuse(`Nobody holds ${d.id}.`, `\`solos start ${d.id}\` to claim it, or \`solos who\` to see who holds what.`);

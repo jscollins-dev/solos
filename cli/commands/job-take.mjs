@@ -1,4 +1,4 @@
-// solos take <id> "<why>" [--to <executor>]: the owner moves a claim to themself, or reserves it for another executor.
+// solos job take <id> "<why>" [--to <executor>]: the owner moves a claim to themself, or reserves it for another executor.
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { findJob, normalizeId, CLAIMABLE } from '../lib/jobs.mjs';
@@ -7,7 +7,7 @@ import { usage, refuse } from '../lib/errors.mjs';
 import { newSession } from '../lib/claims.mjs';
 import { writeClaim } from '../lib/session.mjs';
 
-export const meta = { name: 'take', summary: 'Owner only: moves a job\'s claim to you or to --to.', usage: 'solos take <id> "<why>" [--to <executor>]' };
+export const meta = { name: 'job take', summary: 'Owner only: moves a job\'s claim to you or to --to.', usage: 'solos job take <id> "<why>" [--to <executor>]' };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;

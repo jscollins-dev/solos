@@ -36,7 +36,7 @@ test('start claims; a second machine is refused with the holder and choices', ()
   const s = a.run(['start', id]);
   assert.equal(s.code, 0, s.stderr); assert.equal(s.json.job.claimed_by, 'alpha@m1'); assert.equal(s.json.job.status, 'in-progress');
   const r = b.run(['start', id]);
-  assert.equal(r.code, 1); assert.match(r.json.error, /claimed by alpha@m1/); assert.match(r.json.fix, /solos take/);
+  assert.equal(r.code, 1); assert.match(r.json.error, /claimed by alpha@m1/); assert.match(r.json.fix, /solos job take/);
   w.cleanup();
 });
 

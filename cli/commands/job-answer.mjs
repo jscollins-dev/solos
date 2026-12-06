@@ -1,10 +1,12 @@
-// solos answer <id> "<answer>": the owner answers. A waiting or blocked job goes back to work.
+// solos job answer <id> "<answer>" [--no-start]: the owner answers. A waiting or blocked job goes back to work, and
+// when it is reserved for its asker (solos ask releases the session) that executor is started again to act on it.
 import { transact } from '../lib/txn.mjs';
 import { message } from '../lib/events.mjs';
 import { findJob, normalizeId } from '../lib/jobs.mjs';
 import { usage, refuse } from '../lib/errors.mjs';
+import { startExecutor } from '../lib/launch.mjs';
 
-export const meta = { name: 'answer', summary: 'Owner only: answers a question on a job.', usage: 'solos answer <id> "<answer>"' };
+export const meta = { name: 'job answer', summary: 'Owner only: answers a question on a job and starts its agent again.', usage: 'solos job answer <id> "<answer>" [--no-start]', booleans: ['no-start', 'headless', 'no-rex'] };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
@@ -26,5 +28,7 @@ export async function run(ctx) {
   const d = result.job.data;
   out.set('id', id).set('pushed', pushed).set('status', d.status);
   out.line(`Answered ${space.name}/${id}. Status: ${d.status}${result.job.claimed ? `, held by ${d.claimed_by}` : ''}.`);
-  out.next(result.job.claimed ? `${d.claimed_by} picks it up with solos resume ${id}` : `solos start ${id} to work on it`);
+  const reserved = result.job.claimed && d.claim_session === 'handoff';
+  if (reserved && !args.flags['no-start']) return startExecutor(ctx, space, id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'] });
+  out.next(reserved ? `solos job work ${id} to start ${d.claimed_by} on it` : result.job.claimed ? `${d.claimed_by} picks it up with solos resume ${id}` : `solos job work ${id} or solos start ${id} to work on it`);
 }

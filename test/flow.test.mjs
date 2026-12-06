@@ -25,7 +25,7 @@ test('a job goes from creation to approval across machines', () => {
 
   ok(alpha.run(['checkpoint', id, 'Scaffolded']));
   ok(alpha.run(['ask', id, 'Blue or green?']));
-  ok(owner.run(['answer', id, 'Green']));
+  ok(owner.run(['job', 'answer', id, 'Green']));
   const r = ok(alpha.run(['resume', id]));
   assert.equal(r.job?.status ?? r.status, 'in-progress', JSON.stringify(r));
 
@@ -35,6 +35,7 @@ test('a job goes from creation to approval across machines', () => {
   assert.match(owner.read(ok(owner.run(['job', 'show', id])).path), /status: review/);
 
   ok(owner.run(['job', 'return', id, 'Add a label']));
+  ok(alpha.run(['resume', id])); // a returned job is reserved for its holder; resume takes it up again
   ok(alpha.run(['checkpoint', id, 'Label added']));
   ok(alpha.run(['job', 'done', id, 'Built, green, labelled']));
   ok(owner.run(['job', 'approve', id]));

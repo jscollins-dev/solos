@@ -2,8 +2,9 @@
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
 import { nowIso } from '../lib/config.mjs';
+import { startExecutor } from '../lib/launch.mjs';
 
-export const meta = { name: 'job return', summary: 'Owner: sends a job in review back with what to fix.', usage: 'solos job return <id> "<what to fix>"' };
+export const meta = { name: 'job return', summary: 'Owner: sends a job in review back with what to fix, and starts its agent again.', usage: 'solos job return <id> "<what to fix>" [--no-start]', booleans: ['no-start', 'headless', 'no-rex'] };
 
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
@@ -23,5 +24,6 @@ export async function run(ctx) {
   const d = job.data;
   out.set('id', d.id).set('status', d.status).set('holder', d.claimed_by).set('pushed', pushed);
   out.line(`Returned ${space.name}/${d.id} to ${d.claimed_by}: ${fix}`);
-  out.next(`solos job work ${d.id}   (starts ${d.claimed_by} on it again)`, `or ${d.claimed_by} runs: solos start ${d.id}`, 'solos jobs --status review');
+  if (!args.flags['no-start']) return startExecutor(ctx, space, d.id, d.claimed_by, { mode: args.flags.headless ? 'headless' : 'interactive', noRex: !!args.flags['no-rex'] });
+  out.next(`solos job work ${d.id}   (starts ${d.claimed_by} on it again)`, 'solos jobs --status review');
 }

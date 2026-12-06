@@ -1,0 +1,91 @@
+// Starting an executor on a job reserved for it: the launch entry in executors.json, one prompt, a Rex tab on the
+// executor's machine as its own user in its own checkout. Used by job work, answer and job return.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { refuse } from './errors.mjs';
+
+const machineOf = e => e.split('@')[1] || '';
+// Runs the agent in the executor's checkout: ~ in the path means the executor's home, not the launcher's.
+const IN_DIR = 'd=$1; shift; case $d in "~/"*) d=$HOME/${d#"~/"};; esac; cd "$d" && exec "$@"';
+
+export const hasLaunch = entry => !!entry && ['interactive', 'headless'].some(m => Array.isArray(entry[m]) && entry[m].length);
+
+// Starts `by` on job `id` and reports it on ctx.out. mode: interactive (default) or headless.
+// A tab left from an earlier session on the same job is closed first: the job is only reserved now, so nothing in it holds a claim.
+export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex = false } = {}) {
+  const { out } = ctx; const me = ctx.executor;
+  const entry = space.executors[by];
+  if (!hasLaunch(entry)) {
+    out.set('launched', false);
+    out.line(`${by} has no launch entry, so it picks the job up itself on its next wake.`);
+    out.next(`${by} runs: solos start ${id}`, 'solos who');
+    return false;
+  }
+  if (!Array.isArray(entry[mode]) || !entry[mode].length) mode = mode === 'interactive' ? 'headless' : 'interactive';
+  const prompt = `You are working job ${space.name}/${id}. Run \`solos start ${id}\`, then \`solos context ${id}\`, and follow what they print.`;
+  const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name));
+  const remote = machineOf(by) !== machineOf(me);
+  const asUser = entry.user && (remote || entry.user !== os.userInfo().username) ? entry.user : null;
+  const cmd = [...(asUser ? ['sudo', '-u', asUser, '-H', '--'] : []), 'bash', '-lc', IN_DIR, 'solos-work', checkoutPath(ctx, space), ...agent];
+  const host = remote ? (entry.host || machineOf(by)) : null;
+  out.set('mode', mode).set('command', cmd).set('host', host);
+
+  const rex = noRex ? null : rexBin();
+  if (!rex) {
+    out.set('launched', false);
+    out.line(`Start it ${host ? `on ${host} ` : ''}with:`).line('  ' + cmd.map(quote).join(' '));
+    out.next('solos who');
+    return false;
+  }
+  const S = host ? ['-S', host] : [];
+  const rx = a => execFileSync(rex, [...S, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    if (!sessionNames(rx(['session', 'ls', '--json'])).includes(space.name)) rx(['session', 'new', space.name]);
+    else {
+      const old = windowsLabelled(rx(['window', 'ls', '-s', space.name, '--json']), id);
+      if (old.length) rx(['window', 'close', '-s', space.name, ...old]);
+    }
+    rx(['window', 'new', '-s', space.name, id, '--focus=false', '--shell=none', '-c', '/', ...(mode === 'headless' ? ['--keep-open'] : []), '--', ...cmd]);
+  } catch (e) {
+    refuse(`Rex could not open the tab${host ? ` on ${host}` : ''}: ${String(e.stderr || e.message).trim().split('\n')[0]}`,
+      `The job stays reserved for ${by}. Retry with solos job work ${id}, or add --no-rex to get the command.`, 4);
+  }
+  out.set('launched', true);
+  out.line(`Started ${by} (${mode}) in Rex: session ${space.name}, tab ${id}${host ? `, on ${host}` : ''}.`);
+  out.next(`watch it in the Rex app: ${host ? `host ${host}, ` : ''}session ${space.name}, tab ${id}`, 'solos who', `solos job show ${id}`);
+  return true;
+}
+
+function windowsLabelled(json, label) {
+  try { return (JSON.parse(json).windows || []).filter(w => w.label === label).map(w => w.window_id); } catch { return []; }
+}
+
+// The checkout path from spaces.json as written (so ~ stays the executor's home), else this machine's path.
+function checkoutPath(ctx, space) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(ctx.config, 'spaces.json'), 'utf8')).spaces || [];
+    const s = raw.find(x => x.name === space.name);
+    if (s?.path) return s.path;
+  } catch {}
+  return space.root;
+}
+
+function rexBin() {
+  if (process.env.SOLOS_REX) return process.env.SOLOS_REX;
+  for (const d of (process.env.PATH || '').split(path.delimiter)) {
+    const f = path.join(d, 'rex');
+    try { fs.accessSync(f, fs.constants.X_OK); return f; } catch {}
+  }
+  return null;
+}
+
+function sessionNames(json) {
+  try {
+    const j = JSON.parse(json); const list = Array.isArray(j) ? j : j.sessions || [];
+    return list.map(s => s.label || s.name).filter(Boolean);
+  } catch { return []; }
+}
+
+const quote = s => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;

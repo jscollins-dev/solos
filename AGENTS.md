@@ -12,7 +12,7 @@ Work only through the `solos` command. Do not start, pause, hand over or finish 
 2. `solos context <id>` prints the job, the space's rules and the area's notes. Read it before working.
 3. Do the work. Editing code, writing and testing are yours to do as the job needs.
 4. `solos checkpoint <id> "<what happened>"` after each meaningful step.
-5. `solos ask <id> "<question>"` when you need the owner. Then stop working on that job.
+5. `solos ask <id> "<question>"` when you need the owner. Then stop: do not wait or poll. When the owner answers, solos starts you again on the job and the answer is in `solos context`.
 6. `solos job done <id> "<outcome>"` when the job's "Done means" is met, or `solos end <id>` to stop without finishing.
 
 `solos resume <id>` shows where a job stands when you come back to it.
