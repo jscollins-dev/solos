@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
 
 test('job new allocates ids, writes the template and pushes', () => {
@@ -90,5 +93,22 @@ test('solos commits only its own files, never other staged work', () => {
   assert.equal(a.run(['start', id]).code, 0);
   assert.doesNotMatch(a.git('show', '--name-only', '--format=', 'HEAD'), /stray\.txt/);
   assert.match(a.git('status', '--porcelain'), /^A  stray\.txt/m);
+  w.cleanup();
+});
+
+test('a push the remote refuses for good (no write access) fails at once, says why, and leaves nothing behind', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const id = a.run(['job', 'new', '--area', 'development', 'Read-only remote']).json.id;
+  const before = a.git('rev-parse', 'HEAD');
+  // A pre-receive hook on the bare remote stands in for GitHub refusing a push from a read-only clone.
+  const remote = a.git('remote', 'get-url', 'origin');
+  const hook = path.join(remote, 'hooks', 'pre-receive');
+  fs.writeFileSync(hook, '#!/bin/sh\necho "ERROR: Permission to sam/bakery.git denied to tester." >&2\nexit 1\n', { mode: 0o755 });
+  execFileSync('git', ['-C', remote, 'config', 'core.hooksPath', path.join(remote, 'hooks')]); // past any global hooksPath
+  const r = a.run(['start', id]);
+  assert.equal(r.code, 4, JSON.stringify(r.json));
+  assert.match(r.json.error, /The remote refused the push: Permission to sam\/bakery\.git denied to tester\./);
+  assert.match(r.json.fix, /cannot push to .*git remote set-url origin/);
+  assert.equal(a.git('rev-parse', 'HEAD'), before, 'the claim commit is undone');
   w.cleanup();
 });
