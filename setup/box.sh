@@ -2,14 +2,16 @@
 # Sets up a SOLOS box on a fresh Ubuntu server (24.04 or later). Run as root. Safe to run again.
 #
 #   box.sh base     users, swap, packages, Node, the solos command, Claude Code for executor users
-#   box.sh harden   SSH keys only, no root login, only the admin may log in, firewall on.
+#   box.sh harden   SSH keys only, no root login, only the admin (and SOLOS_SSH_EXECUTORS) may log in, firewall on.
 #                   Run it only after you have logged in as the admin user in a second terminal.
 #
 # Settings come from the environment (an owner keeps their values in their solos-config box.json):
 #   SOLOS_HOSTNAME     host name, for example box
 #   SOLOS_ADMIN        the owner's login user, for example sam
 #   SOLOS_ADMIN_KEY    the owner's SSH public key (one line)
-#   SOLOS_EXECUTORS    space-separated executor users, for example "claude"
+#   SOLOS_EXECUTORS    space-separated executor users, for example "claude muse"
+#   SOLOS_SSH_EXECUTORS  executor users that log in over SSH (hosted agents that wake elsewhere, for example "muse");
+#                      harden lets them in next to the admin. Their keys go in their own ~/.ssh/authorized_keys.
 #   SOLOS_CORE_REPO    git URL of the solos core
 #   SOLOS_SWAP_GB      swap size in GB (default 2; 0 for none)
 #   SOLOS_TIMEZONE     the owner's time zone, for example America/New_York (default UTC); job checkpoints are stamped in it
@@ -51,7 +53,7 @@ base() {
   chmod 750 "/home/$SOLOS_ADMIN"
 
   for u in $SOLOS_EXECUTORS; do
-    say "Executor user: $u (no sudo, no SSH login)"
+    say "Executor user: $u (no sudo; SSH login only if listed in SOLOS_SSH_EXECUTORS)"
     id "$u" >/dev/null 2>&1 || adduser --disabled-password --gecos "" "$u" >/dev/null
     chmod 750 "/home/$u"
   done
@@ -73,12 +75,13 @@ base() {
 harden() {
   need SOLOS_ADMIN
   [ -s "/home/$SOLOS_ADMIN/.ssh/authorized_keys" ] || { echo "No key for $SOLOS_ADMIN; refusing to lock root out." >&2; exit 1; }
-  say "SSH: keys only, no root, only $SOLOS_ADMIN"
+  local users="$SOLOS_ADMIN ${SOLOS_SSH_EXECUTORS:-}"; users="$(echo $users)"
+  say "SSH: keys only, no root, only $users"
   cat > /etc/ssh/sshd_config.d/10-solos.conf <<EOF
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-AllowUsers $SOLOS_ADMIN
+AllowUsers $users
 EOF
   sshd -t
   systemctl reload ssh
