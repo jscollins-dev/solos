@@ -238,3 +238,17 @@ test('a job waiting on someone moves on only through their answer, in the CLI an
   assert.deepEqual(found(alpha, base), []);
   w.cleanup();
 });
+
+test('depends_on set through job new and job edit passes CI; set by hand it does not', () => {
+  const { w, alpha, a, b, file, base } = twoHolders();
+  const c = ok(alpha.run(['job', 'new', '--area', 'development', 'After both', '--depends-on', `${a},${b}`])).id;
+  ok(alpha.run(['job', 'edit', a, '--depends-on', b]));
+  ok(alpha.run(['job', 'edit', c, '--depends-on', 'none']));
+  alpha.git('pull', '-q');
+  assert.deepEqual(found(alpha, base), []);
+  const mid = head(alpha);
+  edit(alpha, file(a), s => s.replace(`depends_on: ${b}`, 'depends_on: none'));
+  commit(alpha, `Drop the dependency\n\nJob: ${a}`);
+  assert.match(found(alpha, mid).join('\n'), /changes the frontmatter of .* by hand/);
+  w.cleanup();
+});
