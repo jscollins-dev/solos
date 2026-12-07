@@ -6,10 +6,18 @@
 # Builds a throwaway world in a temp folder: a small bakery space, a local bare repo standing in for GitHub,
 # and two "machines" (claude@laptop and helper@server) with their own checkouts. Both start the same job at the
 # same moment. A claim counts only once its commit is pushed, so exactly one wins and the other is refused.
-# Nothing outside the temp folder is touched.
+# Nothing outside the temp folder is touched, and nothing outside it is read: git config from the machine does not reach it.
 set -euo pipefail
 CORE="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# Git config isolation. This must stay above the first git call, and solos spawns git, so above the first solos call too.
+# The demo runs on whatever this machine's git config says (commit.gpgsign, url.*.insteadOf, core.hooksPath), unless it is shut out.
+# Same idea as test/git.mjs, with every way config gets in: the system file, ~/.gitconfig and $XDG_CONFIG_HOME/git/config,
+# and config passed through the environment. checks/rules.mjs refuses a git call above this block.
+: > "$T/gitconfig"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="$T/gitconfig" GIT_CONFIG_GLOBAL="$T/gitconfig"
+unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+for v in $(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_[0-9]+$' || true); do unset "$v"; done
 solos() { node "$CORE/cli/solos.mjs" "$@"; }
 export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
 
