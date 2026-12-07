@@ -94,11 +94,12 @@ export function scanTree(cwd, rev, list) {
 // Each commit in range (anything `git log` takes: "a..b", or one sha for all it reaches). Emails must be
 // in allowedEmails when that list is not empty; the message, and the names and emails of identities not on
 // the allowed list, are scanned for terms. Returns [{ commit, where, line?, term?, email? }].
+// range: a revision range string, or an array of git log revision arguments.
 export function scanCommits(cwd, range, list, allowedEmails = []) {
   const match = matcher(list);
   const allowed = new Set(allowedEmails.map(e => e.toLowerCase()));
   const found = [];
-  const log = raw(cwd, ['log', '--no-color', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e', range, '--']).toString('utf8');
+  const log = raw(cwd, ['log', '--no-color', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e', ...[].concat(range), '--']).toString('utf8');
   for (const rec of log.split('\x1e')) {
     const [commit, an, ae, cn, ce, msg] = rec.replace(/^\n/, '').split('\x1f');
     if (!commit) continue;

@@ -75,6 +75,28 @@ test('pre-push scans only the new commits, but the whole tree', () => {
   w.cleanup();
 });
 
+test('a new branch is checked only for commits the remote does not already have', () => {
+  const w = leakWorld({ terms: TERMS });
+  w.commit({ 'a.md': 'clean\n' });
+  assert.equal(w.git(['push', '-q', 'public', 'main']).code, 0);
+  // A commit that reached the public main some other way (merged on GitHub, pushed from another machine).
+  w.commit({ 'b.md': 'clean\n' }, 'Start the zorblax work');
+  assert.equal(w.git(['push', '-q', '--no-verify', 'public', 'main']).code, 0);
+  // A new branch from that main, with a clean commit, is not blocked by what is already public.
+  assert.equal(w.git(['switch', '-q', '-c', 'feature']).code, 0);
+  w.commit({ 'c.md': 'clean\n' }, 'Add c');
+  let r = w.git(['push', '-q', 'public', 'feature']);
+  assert.equal(r.code, 0, r.stderr);
+  // Its own new commits are still checked.
+  assert.equal(w.git(['switch', '-q', '-c', 'second']).code, 0);
+  w.commit({ 'd.md': 'clean\n' }, 'More zorblax');
+  r = w.git(['push', '-q', 'public', 'second']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  assert.equal((r.stderr.match(/has "zorblax"/g) || []).length, 1, 'only the new commit, not the one already public');
+  w.cleanup();
+});
+
 test('pre-push refuses a commit whose author email is not allowed', () => {
   const w = leakWorld({ terms: TERMS, allowed: ['tess@example.invalid'] });
   w.commit({ 'README.md': 'clean\n' });
