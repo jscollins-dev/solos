@@ -1,0 +1,3 @@
+#!/bin/sh
+# a hook reads the user's own git config, and says so: no isolation here
+git config --get user.name

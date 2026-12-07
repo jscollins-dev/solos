@@ -9,18 +9,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # The same config test/git.mjs writes: no system file, no ~/.gitconfig, and no identity.
-      - name: Isolated git config
-        run: |
-          cfg="$RUNNER_TEMP/solos-gitconfig"
-          node test/git.mjs > "$cfg"
-          echo "GIT_CONFIG_NOSYSTEM=1" >> "$GITHUB_ENV"
-          echo "GIT_CONFIG_GLOBAL=$cfg" >> "$GITHUB_ENV"
       - name: Test
         run: |
+          # No job-wide git config isolation: test/git.mjs and demo/race.sh isolate themselves, so a leak in either fails here.
           unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
-          if git var GIT_AUTHOR_IDENT >/tmp/ident 2>/tmp/ident.err; then
-            echo "git has an identity; the suite must run without one"
+          # The shared definition, with no identity in it, must leave git with no identity (in a subshell outside any repo, so a repo's own identity is not counted).
+          if (. checks/isolated-git.sh "$RUNNER_TEMP" user-config-only && cd "$RUNNER_TEMP" && git var GIT_AUTHOR_IDENT) >/tmp/ident 2>/tmp/ident.err; then
+            echo "isolated git has an identity; the suite must run without one"
             cat /tmp/ident
             exit 1
           fi

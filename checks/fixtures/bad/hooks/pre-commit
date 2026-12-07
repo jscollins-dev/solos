@@ -1,0 +1,3 @@
+#!/bin/sh
+. "$CORE/checks/isolated-git.sh" "$T" empty
+unset GIT_CONFIG_PARAMETERS

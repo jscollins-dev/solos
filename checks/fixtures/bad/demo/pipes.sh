@@ -1,4 +1,4 @@
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+. "$CORE/checks/isolated-git.sh" "$T" empty
 solos jobs |head
 solos jobs \
   | head -1

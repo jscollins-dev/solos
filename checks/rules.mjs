@@ -1,8 +1,9 @@
 // The check is the rule. `npm test` runs this before the suite.
 //   cli/ touches the terminal only through cli/lib/out.mjs
 //   demo/ does not pipe into head
-//   demo/ runs git, or solos (which spawns git), only after it has shut out this machine's git config
-//   test/ passes git to a command only through test/git.mjs
+//   demo/ runs git, or solos (which spawns git), only after it has sourced checks/isolated-git.sh
+//   test/ passes git to a command only through test/git.mjs, and test/git.mjs isolates with checks/isolated-git.mjs
+//   cli/ and hooks/ never touch the isolation: the product reads the user's git config
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,11 +109,19 @@ for (const file of walk(path.join(root, 'demo'))) {
 // 3. A string literal whose value is `git` or starts with `git `, passed as an argument or assigned to one.
 // The function name does not matter (`execSync('git status')`, `run('git')`, `cmd = 'git'`). A longer
 // string that merely contains "git" (namespaces="git", a git@ URL) is not a command.
-const gitFix = 'Fix: run git only through test/git.mjs. It sets GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL to a file with only user.useConfigOnly=true, so this machine\'s git config cannot supply an identity. A call that commits passes the author itself.';
+const gitFix = 'Fix: run git only through test/git.mjs. It isolates git with checks/isolated-git.mjs, so this machine\'s git config cannot supply an identity or any other setting. A call that commits passes the author itself.';
+// test/isolated-git.test.mjs runs git under a hostile config on purpose, to prove the isolation works; only there, only on
+// a line that says so.
+const hostileMark = 'git-config: hostile on purpose';
+const hostileTest = 'test/isolated-git.test.mjs';
 for (const file of codeFiles(path.join(root, 'test'))) {
   if (rel(file) === 'test/git.mjs') continue;
   const text = fs.readFileSync(file, 'utf8');
-  for (const index of gitArgs(text)) refuse(rel(file), lineAt(text, index), 'passes git to a command.', gitFix);
+  for (const index of gitArgs(text)) {
+    const line = lineAt(text, index);
+    if (rel(file) === hostileTest && text.split('\n')[line - 1].includes(hostileMark)) continue;
+    refuse(rel(file), line, 'passes git to a command.', gitFix);
+  }
 }
 
 function gitArgs(text) {
@@ -169,39 +178,69 @@ function precededByArg(text, index) {
 }
 
 // 4. demo/ runs on whatever git config the machine has, unless it shuts it out first: a developer with commit.gpgsign=true
-// got signing prompts, and a demo that clones through a url rewrite broke. A script that runs git, or solos (which
-// spawns git), must set GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL to a file of its own, and unset GIT_CONFIG_COUNT and
-// GIT_CONFIG_PARAMETERS, above the first such call. Only demo/check-race.sh runs git under a hostile config on purpose,
-// and only there does `# git-config: hostile on purpose` on a line excuse it.
-const isoFix = 'Fix: in demo/, set GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL (to an empty file in the script\'s temp folder) and unset GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS above the first git or solos call, as demo/race.sh does. Without it the demo reads this machine\'s git config.';
-const hostileOk = '# git-config: hostile on purpose';
+// got signing prompts, and a demo that clones through a url rewrite broke. A script that runs git, or solos (which spawns
+// git), must first source checks/isolated-git.sh, the one definition of isolated git that the tests share (as
+// checks/isolated-git.mjs). A hand-written copy does not count: that is how the copies drifted apart. Anything that
+// mentions a GIT_CONFIG* variable after the source counts as undoing it, until the source comes again. Only
+// demo/check-race.sh runs git under a hostile config on purpose, and only there does `# git-config: hostile on purpose`
+// on a line excuse it.
+const isoFix = 'Fix: in demo/, put `. "$CORE/checks/isolated-git.sh" "$T" empty` above the first git or solos call, as demo/race.sh does, and do not set or unset a GIT_CONFIG* variable after it. Without it the demo reads this machine\'s git config.';
+const hostileOk = '# ' + hostileMark;
 const hostileFile = 'demo/check-race.sh';
 // A command word at the start of a command: after a line start, ; & | ( { ` or $( , past VAR=x words, env and
 // command (with their flags), and any path in front of git or solos (/usr/bin/git).
 const callRe = /(?:^|[;&|({`]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:env\s+(?:-\S+\s+)*(?:[A-Za-z_]\w*=\S*\s+)*)?(?:command\s+(?:-\S+\s+)*)?(?:\S*\/)?(?:git|solos)(?=\s|$)|\bnode\s+\S*solos\.mjs\b/;
-// Each part must actually isolate: NOSYSTEM=0 does not, and a global file at ~ or $HOME is this machine's own. The
-// last assignment wins, as in the shell: a later bad value, or an unset, undoes an earlier good one.
-const isolations = [
-  { set: /\bGIT_CONFIG_NOSYSTEM=/, ok: /\bGIT_CONFIG_NOSYSTEM=["']?(?:1|true)\b/, undo: /\bunset\b.*\bGIT_CONFIG_NOSYSTEM\b/ },
-  { set: /\bGIT_CONFIG_GLOBAL=/, ok: /\bGIT_CONFIG_GLOBAL=["']?(?!~|\$HOME\b|\$\{HOME\}|["'\s;]|$)/, undo: /\bunset\b.*\bGIT_CONFIG_GLOBAL\b/ },
-  { set: /\bunset\b.*\bGIT_CONFIG_COUNT\b/ },
-  { set: /\bunset\b.*\bGIT_CONFIG_PARAMETERS\b/ },
-];
+// The source line: at the start of a line (not in a function, a subshell, an if or after &&, where it would not reach the
+// rest of the script), the file by name, a folder and which config. A comment after it is fine.
+const sourceRe = /^(?:source|\.)\s+"?[^\s"]*\bchecks\/isolated-git\.sh"?\s+\S+\s+(?:empty|user-config-only)\s*(?:#.*)?$/;
+const configVar = /\bGIT_CONFIG\w*/;
 // Every script in demo/, whatever its extension; only docs are skipped.
 for (const file of walk(path.join(root, 'demo')).filter(f => !f.endsWith('.md'))) {
-  const done = isolations.map(() => false); // each part of the isolation, once it has been seen above
+  let isolated = false; // the source line has been seen above, and nothing since has touched a GIT_CONFIG* variable
   const excused = rel(file) === hostileFile;
   fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
     const code = line.replace(/(^|\s)#.*$/, '');
+    if (sourceRe.test(line)) { isolated = true; return; }
+    const touches = configVar.test(code) && !(excused && line.includes(hostileOk));
     if (/^\s*\w+\s*\(\)/.test(code)) return; // a function definition is not a call
-    if (callRe.test(code) && !(excused && line.includes(hostileOk)) && !done.every(Boolean)) {
-      refuse(rel(file), i + 1, 'runs git or solos before this script shuts out the machine\'s git config.', isoFix);
+    if (callRe.test(code) && !(excused && line.includes(hostileOk)) && (!isolated || touches)) {
+      refuse(rel(file), i + 1, 'runs git or solos before this script has sourced checks/isolated-git.sh, or after it has touched a GIT_CONFIG* variable.', isoFix);
     }
-    isolations.forEach(({ set, ok = set, undo }, k) => {
-      if (undo?.test(code)) done[k] = false;
-      if (set.test(code)) done[k] = ok.test(code);
-    });
+    if (touches) isolated = false;
   });
+}
+
+// 5. The product reads the user's git config: `solos setup` writes signing settings that the user's git must honour, and
+// hooks run in the user's repos. The isolation belongs to tests and the demo. cli/ and hooks/ may not use the shared
+// definition, nor set or read a GIT_CONFIG_NOSYSTEM/SYSTEM/GLOBAL/COUNT/PARAMETERS variable, which would be a copy of it.
+const productFix = 'Fix: cli/ and hooks/ read the user\'s git config on purpose (solos setup writes signing settings there). Remove the reference; isolated git is for test/ and demo/ only.';
+const productRe = /isolated-git|\bGIT_CONFIG_(?:NOSYSTEM|SYSTEM|GLOBAL|COUNT|PARAMETERS)\b|\bGIT_CONFIG\b/g;
+for (const dir of ['cli', 'hooks']) {
+  for (const file of walk(path.join(root, dir))) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const m of text.matchAll(productRe)) refuse(rel(file), lineAt(text, m.index), 'touches the git config isolation.', productFix);
+  }
+}
+
+// 6. Tests isolate git in one way: test/git.mjs calls isolatedEnv from checks/isolated-git.mjs. A test file that sets
+// GIT_CONFIG_NOSYSTEM/SYSTEM/GLOBAL/PARAMETERS itself is a second definition. (GIT_CONFIG_COUNT and its keys are how a test
+// adds config on purpose, as signers.test.mjs does, so they are allowed.) test/isolated-git.test.mjs sets them to prove the
+// isolation holds, and is the one file excused.
+const sharedFix = 'Fix: test/git.mjs must import isolatedEnv from ../checks/isolated-git.mjs and use it, and no other test file may set GIT_CONFIG_NOSYSTEM, GIT_CONFIG_SYSTEM, GIT_CONFIG_GLOBAL or GIT_CONFIG_PARAMETERS. One definition of isolated git, shared with demo/, so the copies cannot drift apart.';
+const noComments = text => text.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' ')).replace(/\/\/.*$/gm, m => ' '.repeat(m.length));
+const gitHelper = path.join(root, 'test', 'git.mjs');
+if (fs.existsSync(gitHelper)) {
+  const text = noComments(fs.readFileSync(gitHelper, 'utf8'));
+  if (!/\bimport\b[^;]*\bisolatedEnv\b[^;]*from\s*['"][^'"]*checks\/isolated-git\.mjs['"]/.test(text) || !/\bisolatedEnv\s*\(/.test(text)) {
+    refuse('test/git.mjs', 1, 'does not isolate git with checks/isolated-git.mjs.', sharedFix);
+  }
+}
+for (const file of codeFiles(path.join(root, 'test'))) {
+  if (['test/git.mjs', hostileTest].includes(rel(file))) continue;
+  const text = fs.readFileSync(file, 'utf8');
+  for (const m of noComments(text).matchAll(/\bGIT_CONFIG_(?:NOSYSTEM|SYSTEM|GLOBAL|PARAMETERS)\b|\bGIT_CONFIG\b/g)) {
+    refuse(rel(file), lineAt(text, m.index), 'sets up its own git config isolation.', sharedFix);
+  }
 }
 
 if (problems.length) {
