@@ -91,14 +91,46 @@ export function scanTree(cwd, rev, list) {
   return found;
 }
 
+// The commits a public remote already has, as far as this repo can tell: the tips of its tracking refs. These are
+// trusted only when remote is a configured remote whose every fetch and push URL is url, and no other remote's name
+// or fetch refspec writes into refs/remotes/<remote>/. Refs are matched literally, never as a pattern. Anything
+// else gives [] so the caller checks every commit. Stale refs (a branch deleted on the remote without a later
+// fetch --prune, or a remote repointed with set-url) still count as public: `solos leak-check` audits full history.
+export function publicTips(cwd, remote, url) {
+  const run = args => { try { return raw(cwd, args).toString('utf8').split('\n').filter(Boolean); } catch { return null; } };
+  const remotes = run(['remote']) ?? [];
+  if (!remote || !remotes.includes(remote)) return [];
+  const want = normalizeRemote(url);
+  for (const args of [['remote', 'get-url', '--all', remote], ['remote', 'get-url', '--push', '--all', remote]]) {
+    const urls = run(args);
+    if (!urls?.length || urls.some(u => normalizeRemote(u) !== want)) return [];
+  }
+  const ns = `refs/remotes/${remote}/`;
+  for (const other of remotes) {
+    if (other === remote) continue;
+    if (`refs/remotes/${other}/`.startsWith(ns)) return [];
+    const specs = run(['config', '--get-all', `remote.${other}.fetch`]) ?? [];
+    if (specs.some(sp => (sp.replace(/^\+/, '').split(':')[1] ?? '').startsWith(ns))) return [];
+  }
+  const tips = new Set();
+  for (const l of run(['for-each-ref', '--format=%(refname)%00%(objectname)', 'refs/remotes/']) ?? []) {
+    const [ref, sha] = l.split('\0');
+    if (ref.startsWith(ns) && ref !== `${ns}HEAD`) tips.add(sha);
+  }
+  return [...tips];
+}
+
 // Each commit in range (anything `git log` takes: "a..b", or one sha for all it reaches). Emails must be
 // in allowedEmails when that list is not empty; the message, and the names and emails of identities not on
 // the allowed list, are scanned for terms. Returns [{ commit, where, line?, term?, email? }].
+// range: a revision range string, or an array of git log revision arguments.
 export function scanCommits(cwd, range, list, allowedEmails = []) {
   const match = matcher(list);
   const allowed = new Set(allowedEmails.map(e => e.toLowerCase()));
   const found = [];
-  const log = raw(cwd, ['log', '--no-color', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e', range, '--']).toString('utf8');
+  const revs = [].concat(range);
+  if (!revs.length) throw new Error('scanCommits needs a range: git log with none would scan HEAD');
+  const log = raw(cwd, ['log', '--no-color', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e', ...revs, '--']).toString('utf8');
   for (const rec of log.split('\x1e')) {
     const [commit, an, ae, cn, ce, msg] = rec.replace(/^\n/, '').split('\x1f');
     if (!commit) continue;

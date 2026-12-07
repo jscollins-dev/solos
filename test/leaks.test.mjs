@@ -75,6 +75,78 @@ test('pre-push scans only the new commits, but the whole tree', () => {
   w.cleanup();
 });
 
+test('a new branch is checked only for commits the remote does not already have', () => {
+  const w = leakWorld({ terms: TERMS });
+  w.commit({ 'a.md': 'clean\n' });
+  assert.equal(w.git(['push', '-q', 'public', 'main']).code, 0);
+  // A commit that reached the public main some other way (merged on GitHub, pushed from another machine).
+  w.commit({ 'b.md': 'clean\n' }, 'Start the zorblax work');
+  assert.equal(w.git(['push', '-q', '--no-verify', 'public', 'main']).code, 0);
+  // A new branch from that main, with a clean commit, is not blocked by what is already public.
+  assert.equal(w.git(['switch', '-q', '-c', 'feature']).code, 0);
+  w.commit({ 'c.md': 'clean\n' }, 'Add c');
+  let r = w.git(['push', '-q', 'public', 'feature']);
+  assert.equal(r.code, 0, r.stderr);
+  // Its own new commits are still checked.
+  assert.equal(w.git(['switch', '-q', '-c', 'second']).code, 0);
+  w.commit({ 'd.md': 'clean\n' }, 'More zorblax');
+  r = w.git(['push', '-q', 'public', 'second']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  assert.equal((r.stderr.match(/has "zorblax"/g) || []).length, 1, 'only the new commit, not the one already public');
+  w.cleanup();
+});
+
+// A leak already on the public main (pushed without the hook), then a clean new branch from it.
+function leakedMain(w) {
+  w.commit({ 'a.md': 'clean\n' });
+  assert.equal(w.git(['push', '-q', 'public', 'main']).code, 0);
+  w.commit({ 'b.md': 'clean\n' }, 'Start the zorblax work');
+  assert.equal(w.git(['push', '-q', '--no-verify', 'public', 'main']).code, 0);
+  assert.equal(w.git(['switch', '-q', '-c', 'feature']).code, 0);
+  w.commit({ 'c.md': 'clean\n' }, 'Add c');
+}
+
+test('a push by URL does not trust any tracking refs, so every commit is checked', () => {
+  const w = leakWorld({ terms: TERMS });
+  leakedMain(w);
+  const r = w.git(['push', '-q', w.publicRemote, 'feature']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  w.cleanup();
+});
+
+test('a remote that fetches from a private repo and also pushes to the public one is checked in full', () => {
+  const w = leakWorld({ terms: TERMS });
+  w.commit({ 'a.md': 'clean\n' }, 'Start the zorblax work');
+  assert.equal(w.git(['remote', 'add', 'all', w.privateRemote]).code, 0);
+  assert.equal(w.git(['remote', 'set-url', '--add', '--push', 'all', w.privateRemote]).code, 0);
+  assert.equal(w.git(['remote', 'set-url', '--add', '--push', 'all', w.publicRemote]).code, 0);
+  assert.equal(w.git(['fetch', '-q', 'all']).code, 0);
+  // Git pushes to the private URL first, which moves refs/remotes/all/main to the new commit before the public one.
+  const r = w.git(['push', '-q', 'all', 'main']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  assert.equal(w.git(['--git-dir', w.publicRemote, 'rev-parse', '-q', '--verify', 'refs/heads/main']).code, 1, 'nothing reached the public repo');
+  w.cleanup();
+});
+
+test('a glob remote name or a pushInsteadOf alias does not exclude other remotes\' refs', () => {
+  const w = leakWorld({ terms: TERMS });
+  w.commit({ 'a.md': 'clean\n' }, 'Start the zorblax work');
+  assert.equal(w.git(['push', '-q', 'private', 'main']).code, 0);
+  assert.equal(w.git(['config', 'remote.*.url', w.publicRemote]).code, 0);
+  let r = w.git(['push', '-q', '*', 'main']);
+  assert.notEqual(r.code, 0, 'remote "*"');
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  assert.equal(w.git(['config', '--unset', 'remote.*.url']).code, 0);
+  assert.equal(w.git(['config', `url.${w.publicRemote}.pushInsteadOf`, 'priv*']).code, 0);
+  r = w.git(['push', '-q', 'priv*', 'main']);
+  assert.notEqual(r.code, 0, 'alias "priv*"');
+  assert.match(r.stderr, /message line 1 has "zorblax"/);
+  w.cleanup();
+});
+
 test('pre-push refuses a commit whose author email is not allowed', () => {
   const w = leakWorld({ terms: TERMS, allowed: ['tess@example.invalid'] });
   w.commit({ 'README.md': 'clean\n' });
