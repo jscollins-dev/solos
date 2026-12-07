@@ -112,3 +112,25 @@ test('a push the remote refuses for good (no write access) fails at once, says w
   assert.equal(a.git('rev-parse', 'HEAD'), before, 'the claim commit is undone');
   w.cleanup();
 });
+
+test('a lost push race is retried when the other sha contains 403', () => {
+  const w = world(); const a = w.machine('alpha@m1');
+  const id = a.run(['job', 'new', '--area', 'development', 'Race']).json.id;
+  const remote = a.git('remote', 'get-url', 'origin');
+  const hook = path.join(remote, 'hooks', 'pre-receive');
+  // The real race says "cannot lock ref" and names both shas. 403 inside a sha is not an HTTP 403.
+  const once = path.join(remote, 'reject-once');
+  fs.writeFileSync(hook, `#!/bin/sh
+if [ ! -f ${JSON.stringify(once)} ]; then
+  touch ${JSON.stringify(once)}
+  echo "error: cannot lock ref 'refs/heads/main': is at 6d4761559f1daaef67cfed3f474030f54560ee45 but expected 9af2c073953cbf2a3824f492c5cd78da1d1f3401" >&2
+  exit 1
+fi
+exit 0
+`, { mode: 0o755 });
+  execFileSync('git', ['-C', remote, 'config', 'core.hooksPath', path.join(remote, 'hooks')]);
+  const r = a.run(['start', id]);
+  assert.equal(r.code, 0, JSON.stringify(r.json));
+  assert.equal(r.json.job.claimed_by, 'alpha@m1');
+  w.cleanup();
+});

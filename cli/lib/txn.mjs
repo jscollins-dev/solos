@@ -46,5 +46,6 @@ function push(cwd) {
 // get better by retrying: no write access, a missing repo, a hook or rule on the remote saying no.
 const retryable = err => /non-fast-forward|fetch first|\[rejected\].*\(stale info\)|cannot lock ref|Could not resolve host|Connection (reset|refused|timed out)|timed out|early EOF|unexpected disconnect/i.test(err)
   && !denied(err);
-const denied = err => /denied|403|Authentication failed|could not read Username|Repository not found|not found|Write access|read-only|deploy key/i.test(err);
+// `403` is a whole token. "cannot lock ref ... is at <sha>" is a lost race, and a sha can contain those digits.
+const denied = err => /denied|\b403\b|Authentication failed|could not read Username|Repository not found|not found|Write access|read-only|deploy key/i.test(err);
 const firstLine = err => (err.split('\n').map(l => l.replace(/^(remote: |fatal: |error: |ERROR: )+/, '').trim()).find(l => l && !/^To /.test(l)) || 'unknown error').slice(0, 200);
