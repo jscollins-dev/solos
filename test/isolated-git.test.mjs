@@ -146,6 +146,7 @@ import os from 'node:os';
 import path from 'node:path';
 const { git, gitSpawn } = await import(${JSON.stringify(gitHelper)});
 const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-iso-child-'));
+process.on('exit', () => fs.rmSync(empty, { recursive: true, force: true }));
 const out = { list: git(['config', '--list'], { cwd: empty }), env: Object.keys(process.env).filter(k => k.startsWith('GIT_CONFIG')).sort() };
 const repo = path.join(empty, 'repo');
 git(['init', '-q', repo]);
@@ -154,7 +155,6 @@ const bare = gitSpawn(['commit', '--allow-empty', '-q', '-m', 'x'], { cwd: repo,
 const named = gitSpawn(['commit', '--allow-empty', '-q', '-m', 'x'], { cwd: repo, env: { ...noAuthor, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.com' } });
 const added = git(['config', '--get', 'commit.gpgsign'], { cwd: repo, env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'true' } }).trim();
 const pointed = git(['config', '--list'], { cwd: empty, env: { GIT_CONFIG_GLOBAL: ${JSON.stringify(hostileFile)} } });
-fs.rmSync(empty, { recursive: true, force: true });
 process.stdout.write(JSON.stringify({ ...out, bare: bare.status, bareErr: bare.stderr, named: named.status, added, pointed }));
 `;
 for (const [name, extra] of Object.entries({ none: {}, ...routes, all: everything })) {
