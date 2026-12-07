@@ -53,23 +53,23 @@ Next: starting workers on every ready job of a plan, a gate for production chang
 
 ## Try it
 
-You need git and Node 22 or later, on macOS or Linux. Nothing is installed, and nothing outside a temporary folder
-is touched.
+You need git and Node 22 or later, on macOS or Linux. Nothing is installed. Apart from the folder you clone into,
+the demo and the tests touch nothing outside a temporary folder.
 
 ```sh
 git clone https://github.com/jscollins-dev/solos.git ~/solos/core
 cd ~/solos/core
 ```
 
-**See it work (about 30 seconds).** Run `npm run demo` (the same as `bash demo/race.sh`). It sets up a pretend
+**See it work (a few seconds).** Run `npm run demo` (the same as `bash demo/race.sh`). It sets up a pretend
 GitHub and a small bakery's jobs in a temporary folder, has two AI agents take the same job at the same moment, and
 shows that exactly one gets it while the other is told who has it and moves on. It ends with a short summary of
 what happened.
 
-**Run the tests (about a minute and a half).** Run `npm test`. It first checks the code's own rules
+**Run the tests (about a minute on Linux, a minute and a half on macOS).** Run `npm test`. It first checks the code's own rules
 (`checks/rules.mjs`), then runs every test with Node's test runner. Each test builds throwaway spaces with local bare
 repos standing in for GitHub and drives the real `solos` command and real git, including machines racing for the
-same job, so most tests take a few seconds. A passing run ends with `fail 0`. `bash demo/check-race.sh` runs the
+same job, so most tests take a few seconds. A passing run ends with a summary showing `fail 0`. `bash demo/check-race.sh` runs the
 demo eight times and checks each run, as CI does.
 
 To set up a space of your own, start from [solos-example](https://github.com/jscollins-dev/solos-example), which shows the shape of a
@@ -105,6 +105,7 @@ solos job done B12 "Draft in areas/marketing/newsletter/spring.md"   # goes to t
 | `templates/` | the CI workflow for a space, and an example pipeline |
 | `schemas/` | JSON schemas for `space.json`, `executors.json` and job frontmatter |
 | `setup/box.sh` | prepares an Ubuntu server for agents: a Linux user each, SSH keys only, a firewall |
+| `checks/` | `rules.mjs`, the code's own rules, run before the tests |
 | `demo/` | `race.sh`, the claim race; `check-race.sh`, which runs it repeatedly and checks each run |
 | `docs/` | the spec and the security model |
 | `test/` | node:test suites, no dependencies |

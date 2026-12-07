@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two agents, one job: a 30-second demo of SOLOS's claim lock. Needs only git and Node 22.
+# Two agents, one job: a few-second demo of SOLOS's claim lock. Needs only git and Node 22.
 #
 #   bash demo/race.sh
 #
@@ -54,12 +54,13 @@ if [ "$winner" = "$T/a.out" ]; then w=laptop; we=claude@laptop; l=server; le=hel
 as $w $we checkpoint B2 "Called the service company; two dates offered" > "$T/w.out"; head -1 "$T/w.out"
 as $l $le next > "$T/l.out"; head -1 "$T/l.out"
 echo; echo "== The record: every step is a git commit, labelled with what happened and who did it"
+git -C "$T/$w/space" pull -q
 git -C "$T/$w/space" log --format='%s%n%(trailers:key=Executor,key=Event)' -4 | grep -v '^$'
 
 next_job=$(sed -n 's|.*you now hold bakery/\(B[0-9]*\).*|\1|p' "$T/l.out")
 echo
 echo "== What happened"
 echo "Both agents went for B2 at once. Exactly one got it ($we). The other was told who had it, and took $next_job instead."
-echo "There is no server and no lock service: the first claim to reach GitHub wins. The second push is rejected, so"
+echo "There is no SOLOS server or separate lock service: the first claim to reach GitHub wins. The second push is rejected, so"
 echo "that agent pulls, sees the claim, and is refused."
 echo "Run it again and the winner may change, but there is always exactly one."
