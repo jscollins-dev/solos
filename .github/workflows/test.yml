@@ -11,3 +11,4 @@ jobs:
           node-version: 22
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
       - run: npm test
+      - run: bash demo/check-race.sh 8

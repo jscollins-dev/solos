@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { world } from './helpers.mjs';
+import { world, CLI } from './helpers.mjs';
 
 test('job new allocates ids, writes the template and pushes', () => {
   const w = world(); const a = w.machine('alpha@m1');
@@ -113,24 +113,39 @@ test('a push the remote refuses for good (no write access) fails at once, says w
   w.cleanup();
 });
 
-test('a lost push race is retried when the other sha contains 403', () => {
+test('a reader that closes the pipe early gets a quiet exit, not an EPIPE crash', async () => {
+  const { spawn } = await import('node:child_process');
+  for (let i = 0; i < 5; i++) {
+    const child = spawn(process.execPath, [CLI, 'help'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, err);
+    assert.doesNotMatch(err, /EPIPE/);
+  }
+});
+
+test('a failing check or doctor still exits 1 when the reader closes the pipe early', async () => {
+  const { spawn } = await import('node:child_process');
+  const closedEarly = (args, opts) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args], { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, err }));
+  });
   const w = world(); const a = w.machine('alpha@m1');
-  const id = a.run(['job', 'new', '--area', 'development', 'Race']).json.id;
-  const remote = a.git('remote', 'get-url', 'origin');
-  const hook = path.join(remote, 'hooks', 'pre-receive');
-  // The real race says "cannot lock ref" and names both shas. 403 inside a sha is not an HTTP 403.
-  const once = path.join(remote, 'reject-once');
-  fs.writeFileSync(hook, `#!/bin/sh
-if [ ! -f ${JSON.stringify(once)} ]; then
-  touch ${JSON.stringify(once)}
-  echo "error: cannot lock ref 'refs/heads/main': is at 6d4761559f1daaef67cfed3f474030f54560ee45 but expected 9af2c073953cbf2a3824f492c5cd78da1d1f3401" >&2
-  exit 1
-fi
-exit 0
-`, { mode: 0o755 });
-  execFileSync('git', ['-C', remote, 'config', 'core.hooksPath', path.join(remote, 'hooks')]);
-  const r = a.run(['start', id]);
-  assert.equal(r.code, 0, JSON.stringify(r.json));
-  assert.equal(r.json.job.claimed_by, 'alpha@m1');
+  const r1 = a.run(['job', 'new', '--area', 'development', 'One']);
+  const file = path.join(a.space, r1.json.path);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('status: open', 'status: finished'));
+  assert.equal(a.run(['check']).code, 1);
+  const doctorEnv = { ...a.env, SOLOS_CONFIG: path.join(w.root, 'no-such-config') };
+  for (let i = 0; i < 3; i++) {
+    let r = await closedEarly(['check'], { cwd: a.space, env: a.env });
+    assert.equal(r.code, 1, r.err); assert.doesNotMatch(r.err, /EPIPE/);
+    r = await closedEarly(['doctor'], { cwd: w.root, env: doctorEnv });
+    assert.equal(r.code, 1, r.err); assert.doesNotMatch(r.err, /EPIPE/);
+  }
   w.cleanup();
 });
