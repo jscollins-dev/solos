@@ -212,3 +212,26 @@ test('the time limit kills the check\'s whole process group, including a backgro
   assert.equal(alive(), false, `background child ${pid} outlived the time limit`);
   w.cleanup();
 });
+
+test('redaction and the scanners stay fast on a 1 MiB line', () => {
+  // The assignment rule once retried from every position of a long word: 80,000 characters took 9 seconds,
+  // and 1 MiB would have taken many minutes inside job done. Each shape here is about 1 MiB on one line.
+  const shapes = {
+    letters: 'x'.repeat(1 << 20),
+    words: 'ab '.repeat(350_000),
+    keyword: 'TOKEN'.repeat(210_000),
+    assignments: 'MY_API_KEY='.repeat(95_000),
+    base64: 'aB3+/'.repeat(210_000),
+  };
+  for (const [name, text] of Object.entries(shapes)) {
+    let started = Date.now();
+    redactSecrets(text);
+    assert.ok(Date.now() - started < 2000, `redacting ${name} took ${Date.now() - started} ms`);
+    started = Date.now();
+    scanText(text);
+    assert.ok(Date.now() - started < 2000, `scanning ${name} took ${Date.now() - started} ms`);
+  }
+  const value = 'Zq9xT4kLmP2vR8sW1yB6nC3dF7';
+  assert.equal(redactSecrets(`export GITHUB_TOKEN=${value}`), 'export GITHUB_TOKEN=[redacted]');
+  assert.equal(redactSecrets(`A_VERY_LONG_SERVICE_ACCOUNT_API_KEY = ${value}`), 'A_VERY_LONG_SERVICE_ACCOUNT_API_KEY = [redacted]');
+});
