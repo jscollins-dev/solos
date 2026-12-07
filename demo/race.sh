@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two agents, one job: a 30-second demo of SOLOS's claim lock. Needs only git and Node 22.
+# Two agents, one job: a few-second demo of SOLOS's claim lock. Needs only git and Node 22.
 #
 #   bash demo/race.sh
 #
@@ -13,7 +13,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 solos() { node "$CORE/cli/solos.mjs" "$@"; }
 export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
 
-echo "== A remote standing in for GitHub, holding a small bakery space owned by sam"
+echo "== Setting up: a pretend GitHub in a temporary folder, holding the jobs of a small bakery that Sam owns"
 git init -q --bare -b main "$T/bakery.git"
 git clone -q "$T/bakery.git" "$T/seed" 2>/dev/null
 ( cd "$T/seed"
@@ -36,22 +36,31 @@ as() { local who=$1 exe=$2; shift 2; (cd "$T/$who/space" && SOLOS_EXECUTOR=$exe 
 for t in "marketing|Draft the spring newsletter" "ops|Book the oven service" "sales|Price a third wholesale cafe"; do
   as laptop sam@laptop job new --area "${t%%|*}" "${t#*|}" > /dev/null
 done
-echo; echo "== Open jobs (sam, the owner, made them)"
+echo; echo "== Sam's open jobs"
 as laptop claude@laptop jobs --open | sed -n '1,/^$/p'
 
-echo "== claude@laptop and helper@server both run: solos start B2, at the same moment"
+echo "== Two agents, claude@laptop and helper@server, both take job B2 at the same moment (solos start B2)"
 as laptop claude@laptop start B2 > "$T/a.out" 2>&1 & a=$!
 as server helper@server start B2 > "$T/b.out" 2>&1 & b=$!
 wait $a || true; wait $b || true
 echo; echo "-- claude@laptop:"; head -2 "$T/a.out"
 echo; echo "-- helper@server:"; head -2 "$T/b.out"
 
-echo; echo "== Who holds what, as the remote sees it"
+echo; echo "== Who holds B2, according to the pretend GitHub (solos who)"
 as laptop claude@laptop who | sed -n '1,/^$/p'
-echo "== The winner works; the loser picks another job"
+echo "== The winner saves progress on B2; the other agent takes the next open job instead (solos next)"
 grep -l "you now hold" "$T/a.out" "$T/b.out" > "$T/winner"; winner=$(head -1 "$T/winner")
 if [ "$winner" = "$T/a.out" ]; then w=laptop; we=claude@laptop; l=server; le=helper@server; else w=server; we=helper@server; l=laptop; le=claude@laptop; fi
 as $w $we checkpoint B2 "Called the service company; two dates offered" > "$T/w.out"; head -1 "$T/w.out"
 as $l $le next > "$T/l.out"; head -1 "$T/l.out"
-echo; echo "== The history is plain git, one commit per event, with trailers"
+echo; echo "== The record: every step is a git commit, labelled with what happened and who did it"
+git -C "$T/$w/space" pull -q
 git -C "$T/$w/space" log --format='%s%n%(trailers:key=Executor,key=Event)' -4 | grep -v '^$'
+
+next_job=$(sed -n 's|.*you now hold bakery/\(B[0-9]*\).*|\1|p' "$T/l.out")
+echo
+echo "== What happened"
+echo "Both agents went for B2 at once. Exactly one got it ($we). The other was told who had it, and took $next_job instead."
+echo "There is no SOLOS server or separate lock service: the first claim to reach GitHub wins. The second push is rejected, so"
+echo "that agent pulls, sees the claim, and is refused."
+echo "Run it again and the winner may change, but there is always exactly one."
