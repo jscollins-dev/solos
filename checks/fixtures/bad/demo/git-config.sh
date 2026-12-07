@@ -1,3 +1,4 @@
+git init -q "$T/d" # git-config: hostile on purpose
 x=$(git rev-parse HEAD)
 env FOO=1 git status
 (cd "$T" && git log)
