@@ -11,7 +11,9 @@ function twoSpaces() {
   const remote = path.join(w.root, 'remotes', 'writing.git');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   const at = (args, cwd = w.root) => solos(args, { cwd, env: o.env });
-  const r = at(['space', 'new', 'writing', '--prefix', 'wr', '--areas', 'drafts,ideas', '--repo', remote, '--path', path.join(o.dir, 'writing')]);
+  // space new clones and commits in a fresh checkout; give it an identity so the test passes on a machine with no global git user.
+  const id = { GIT_AUTHOR_NAME: 'owner@m0', GIT_AUTHOR_EMAIL: 'owner@test', GIT_COMMITTER_NAME: 'owner@m0', GIT_COMMITTER_EMAIL: 'owner@test' };
+  const r = solos(['space', 'new', 'writing', '--prefix', 'wr', '--areas', 'drafts,ideas', '--repo', remote, '--path', path.join(o.dir, 'writing')], { cwd: w.root, env: { ...o.env, ...id } });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   for (const [k, v] of Object.entries({ 'user.name': 'owner@m0', 'user.email': 'owner@test' })) execFileSync('git', ['config', k, v], { cwd: path.join(o.dir, 'writing') });
   return { w, o, at };
