@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { solos } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 import { leakWorld } from './helpers-leak.mjs';
 import { matcher, isPublicRemote, normalizeRemote, loadLeakList, loadPublic, scanTree, scanCommits } from '../cli/lib/leaks.mjs';
 
@@ -139,7 +139,7 @@ test('setup installs the hooks in a local checkout of a public repo', () => {
   const r = solos(['setup', '--config', w.config, '--executor', 'alpha@m1'], { cwd: w.root, env });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(r.json.public_repos, [w.work]);
-  const hp = execFileSync('git', ['config', 'core.hooksPath'], { cwd: w.work, encoding: 'utf8' }).trim();
+  const hp = runGit(['config', 'core.hooksPath'], { cwd: w.work }).trim();
   assert.match(hp, /hooks$/);
   w.cleanup();
 });

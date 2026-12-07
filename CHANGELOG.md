@@ -2,6 +2,14 @@
 
 Each space pins the core version it was checked against (`"core"` in `space.json`), and its CI runs that tag.
 
+## Unreleased
+
+- The suite enforces three rules that had only shown up as failures. `checks/hot.mjs` refuses a write to the
+  terminal from `cli/` outside `cli/lib/out.mjs`, a `| head` in `demo/`, and a git spawn in `test/` outside
+  `test/git.mjs`. That helper, and CI, run git with an isolated config (`GIT_CONFIG_NOSYSTEM=1`,
+  `user.useConfigOnly=true`, and a fixed test identity) so a laptop with no global identity and a runner that
+  used to set one see the same thing.
+
 ## 0.6.1 (2026-12-06)
 
 - A push the remote refuses for good (no write access, a missing repo, a rule on the remote) now fails at once with

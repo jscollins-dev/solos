@@ -9,6 +9,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      # The same config test/git.mjs writes: no system file, no ~/.gitconfig, no guessed identity.
+      - name: Isolated git config
+        run: |
+          cfg="$RUNNER_TEMP/solos-gitconfig"
+          node test/git.mjs > "$cfg"
+          echo "GIT_CONFIG_NOSYSTEM=1" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_GLOBAL=$cfg" >> "$GITHUB_ENV"
       - run: npm test
       - run: bash demo/check-race.sh 8

@@ -6,6 +6,11 @@
 for (const stream of [process.stdout, process.stderr]) {
   stream.on('error', (err) => { if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0); throw err; });
 }
+
+// Hooks and the debug stack are not command output, but they still write here so a closed pipe
+// is the same quiet EPIPE as everywhere else. checks/hot.mjs allows these calls only in this file.
+export const writeStdout = text => { process.stdout.write(text); };
+export const writeStderr = text => { process.stderr.write(text); };
 export class Out {
   constructor(json = false) { this.json = json; this.lines = []; this.data = {}; this.nextSteps = []; }
   line(s = '') { this.lines.push(s); return this; }
@@ -13,18 +18,18 @@ export class Out {
   next(...steps) { this.nextSteps.push(...steps.filter(Boolean)); return this; }
   done() {
     if (this.json) {
-      process.stdout.write(JSON.stringify({ ok: true, ...this.data, next: this.nextSteps }) + '\n');
+      writeStdout(JSON.stringify({ ok: true, ...this.data, next: this.nextSteps }) + '\n');
       return;
     }
     const body = this.lines.join('\n');
-    if (body) process.stdout.write(body + '\n');
-    if (this.nextSteps.length) process.stdout.write('\nNext:\n' + this.nextSteps.map(s => '  - ' + s).join('\n') + '\n');
+    if (body) writeStdout(body + '\n');
+    if (this.nextSteps.length) writeStdout('\nNext:\n' + this.nextSteps.map(s => '  - ' + s).join('\n') + '\n');
   }
   fail(err) {
     if (this.json) {
-      process.stdout.write(JSON.stringify({ ok: false, ...(err.data || {}), error: err.message, fix: err.fix || '', code: err.code || 5 }) + '\n');
+      writeStdout(JSON.stringify({ ok: false, ...(err.data || {}), error: err.message, fix: err.fix || '', code: err.code || 5 }) + '\n');
     } else {
-      process.stderr.write(`Refused: ${err.message}\n` + (err.fix ? `Fix: ${err.fix}\n` : ''));
+      writeStderr(`Refused: ${err.message}\n` + (err.fix ? `Fix: ${err.fix}\n` : ''));
     }
   }
 }
