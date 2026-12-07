@@ -63,6 +63,13 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - The rules check moves, not judgement. An agent can still do poor work, or decide something it should have asked
   about. Review is the gate for that: a job with review set does not count as done until the owner approves it, and an
   agent that works without anyone watching gets review by default.
+- A job's check is a shell command stored in the job. Whoever runs `job done` runs it as themselves, in the space
+  checkout, with no standard input, for at most 120 seconds. When `timeout` is installed, child processes are killed with it.
+  The saved proof is the output after the secret scan's rules have redacted it and after it has been cut short, so a
+  key the check prints is not written into the job. That redaction is those rules, not every shape a password can
+  take. This is not a sandbox: the command can do anything that person can already do. A failing check does not stop
+  `job done`; the exit status is kept on the job. The environment is inherited, so a test can use its usual
+  credentials, and the environment itself is not copied into the job.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.
 - The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to

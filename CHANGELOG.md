@@ -4,6 +4,12 @@ Each space pins the core version it was checked against (`"core"` in `space.json
 
 ## Unreleased
 
+- The suite enforces three rules that had only shown up as failures. `checks/rules.mjs` refuses a terminal
+  write from `cli/` outside `cli/lib/out.mjs` (any `console`, `process.stdout` or `process.stderr`, including one
+  taken off `process`), a pipe into `head` in `demo/`, and a `git` command argument in `test/` outside
+  `test/git.mjs`. That helper, and CI, set `GIT_CONFIG_NOSYSTEM=1` and a global config of only
+  `user.useConfigOnly=true`. A test that commits passes the author on that call. `test/rules.test.mjs` runs the
+  check on planted violations and lookalikes in `checks/fixtures/`, so a way around a rule stays closed.
 - Work repos. Config `work.json` names the code repos a space, or one job, works in. `solos check --work` reports a commit there with no `Job:` trailer, an unknown job, a job held by someone else, or a commit that lands after the job is done or dropped. The owner's signed commits need not hold the job. A commit GitHub made (a squash or rebase merge) fails, so work repos merge with merge commits. It only reads.
 
 ## 0.6.1 (2026-12-06)

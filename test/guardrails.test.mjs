@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { world, solos as solosRun } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 import { withHooks, gitAs, edit } from './helpers-c.mjs';
 import { scanText, scanDiff } from '../cli/lib/secrets.mjs';
 
@@ -182,4 +182,4 @@ test('the owner can freeze and unfreeze from outside any space', () => {
   w.cleanup();
 });
 
-const execGit = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+const execGit = (cwd, args) => runGit(args, { cwd });

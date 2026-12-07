@@ -10,10 +10,11 @@ import { newSession, writeClaim } from '../lib/claims.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
 import { editText } from '../lib/editor.mjs';
 import { resolveDeps, depValue, resolveReviewOf } from '../lib/deps.mjs';
+import { checkFlag } from '../lib/proof.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--start]',
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--check "<command>"] [--start]',
   booleans: ['start', 'review', 'expensive'],
 };
 
@@ -28,6 +29,7 @@ export async function run(ctx) {
   if (!f.area) usage('A job needs an area.', `solos job new ${space.name}/<area> "<title>", with an area of: ${space.areas.join(', ')}`);
   space.assertArea(f.area);
   const goal = f.goal === true ? editText('', 'goal') : typeof f.goal === 'string' ? f.goal.trim() : '';
+  const check = checkFlag(f.check);
   const model = typeof f.model === 'string' ? f.model : 'none';
   assertModelChoice(space, exec, model, f);
   const priority = String(f.priority || 2);
@@ -53,7 +55,7 @@ export async function run(ctx) {
       const fields = {
         id, title, status: f.start ? 'in-progress' : 'open', area: f.area, pipeline: f.pipeline || 'none',
         project: f.project || 'none', client: f.client || 'none', parent, depends_on: depValue(deps), review_of: reviewOf, priority, review: f.review ? space.owner : 'none', model,
-        updated: today(), next: f.next || 'none', waiting_on: 'none',
+        updated: today(), next: f.next || 'none', check, waiting_on: 'none',
         claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
       };
       const text = newJobText(fields, title);

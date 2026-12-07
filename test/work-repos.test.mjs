@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
-import { git, gitResult } from './git.mjs';
+import { git as runGit, gitSpawn } from './git.mjs';
 import { loadWork, matchingWork } from '../cli/lib/work.mjs';
 
+// test/git.mjs runs git with no identity and no machine config; these keep the (cwd, args, env) shape used below.
+const git = (cwd, args, env) => runGit(args, { cwd, env }).trim();
+const gitResult = (cwd, args, env) => { const r = gitSpawn(args, { cwd, env }); return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
 const at = iso => ({ GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso, SOLOS_NOW: iso });
 

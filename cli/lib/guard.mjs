@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { git } from './git.mjs';
+import { writeStderr } from './out.mjs';
 import { Space } from './space.mjs';
 import { executor } from './config.mjs';
 
@@ -24,6 +25,6 @@ export const isJobPath = (space, rel) =>
   new RegExp(`^${space.prefix}\\d+(-[^/]*)?\\.md$`).test(path.basename(rel)) && rel.split('/').includes('jobs');
 
 export function refuseHook(lines, fix) {
-  process.stderr.write(lines.map(l => `Refused: ${l}`).join('\n') + '\n' + (fix ? `Fix: ${fix}\n` : ''));
+  writeStderr(lines.map(l => `Refused: ${l}`).join('\n') + '\n' + (fix ? `Fix: ${fix}\n` : ''));
   process.exit(1);
 }

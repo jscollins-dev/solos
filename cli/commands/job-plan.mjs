@@ -62,7 +62,7 @@ export async function run(ctx) {
           id, title: s.title, status: 'open', area: d.area, pipeline: d.pipeline, project: d.project, client: d.client, parent: d.id,
           depends_on: depValue(s.after.map(a => ids.get(a))), review_of: s.review_of ? ids.get(s.review_of) : 'none', step: s.id, gate: s.gate || 'none',
           priority: d.priority, review: s.gate || reviewed.has(s.id) ? space.owner : 'none', model: s.model || 'none',
-          updated: today(), next: 'none', waiting_on: 'none', claimed_by: 'none', claimed_at: 'none', claim_session: 'none',
+          updated: today(), next: 'none', check: 'none', waiting_on: 'none', claimed_by: 'none', claimed_at: 'none', claim_session: 'none',
         };
         const goal = `Step "${s.id}" of the ${d.pipeline} pipeline (${rel}), for ${d.id}: ${d.title}.` +
           (s.gate ? ` A ${s.gate} gate: ${space.owner} approves it before it counts as done.` : '');

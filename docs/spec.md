@@ -127,7 +127,7 @@ claim_session: none
 ## Checkpoints
 ```
 
-Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step` and `gate` are optional, since older job files lack them.
+Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step`, `gate` and `check` are optional, since older job files lack them. `check`, when present, comes after `next`.
 
 | Field | Values |
 |---|---|
@@ -138,6 +138,7 @@ Field order is fixed as above; `step` and `gate`, written only on jobs `solos jo
 | gate | `none`, `owner` or `ship`: the job's review is the owner's, never an orchestrator's. Optional. |
 | priority | `1` (high), `2`, `3` |
 | review | `none`, the owner's name, for example `sam`; or, once a child job is submitted, the executor holding its parent (see Routing) |
+| check | `none`, or one shell command, written after `next`. Optional. `job done` runs it; see Proof. |
 | waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
 | claimed_by / claimed_at / claim_session | all `none`, or all set. Only `in-progress`, `waiting`, `blocked`, `review` jobs may be claimed. |
 
@@ -162,6 +163,24 @@ Commands are grouped by who runs them: `solos job <verb>` for what the owner doe
 An agent's `job done` and `end` refuse while its checkout has uncommitted work, so nothing is left behind for the next session; the work goes in its own commits with a `Job:` trailer. Nobody types into an agent's session. `job approve`, and the owner's `job drop`, close the job's tab on the executor's machine. `ask` leaves the job waiting and reserved for the asker (`claim_session: handoff`, the claim time kept) and tells the agent to stop. `job answer` records the answer, sets the job in progress and starts the reserved executor again from its launch entry, as `job work` does; `job return` does the same after a review. A tab left from the earlier session is closed first. `--no-start` only records. `start` or `resume` takes up a reservation with a fresh session; until then, work commands on it are refused.
 
 `job return` sends the job back reserved for its holder (`claim_session: handoff`), so the holder's next `solos start`, or the owner's `solos job work`, takes it up with a fresh session. Done and dropped jobs are not edited; the owner reopens them first.
+
+### Proof
+
+`check` is one shell command, the runnable part of "done". The prose under `## Done means` is not run. Set it with `solos job new ... --check "<command>"` or `solos job edit <id> --check "<command>"`, and clear it with `--check none`. A job with no check (the field missing, or `none`) is finished exactly as before.
+
+`solos job done` runs the check when it finishes the job or submits it for review, in that same commit. The command is `sh -c` of the field, in the space checkout, with no standard input, as the person who runs `job done`, with their environment. It may run for 120 seconds (`SOLOS_CHECK_TIMEOUT`, seconds, from 1 to 3600; anything else is 120). Past that it is killed and the exit is 124 with `timed_out: true`. `timeout` kills the process group, so children die too; if `timeout` is not installed, only the command itself is killed. A check that runs `solos job done` is refused, so a check cannot finish the job itself.
+
+The output and exit status are written under `## Proof`, above `## Checkpoints`, replacing any earlier proof:
+
+```
+exit: 0
+command: npm test
+
+stdout:
+  ...
+```
+
+Each saved stream is cut at 32,000 characters. Before it is written, text that matches the secret scan is replaced with `[redacted]`, so a key the command prints does not land in the job. Lines of output are indented, so a line the command prints cannot end the section. Files the check creates stay in the worktree; `job done` commits the job file only. A non-zero exit is saved with the job, and the job still moves to `done` or `review`. Approval does not read the proof.
 
 ### Dependencies
 

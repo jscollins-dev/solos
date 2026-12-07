@@ -23,6 +23,7 @@
     "model": { "type": "string", "description": "Optional. none (the executor's default) or a model name from executors.json." },
     "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
     "next": { "type": "string" },
+    "check": { "type": "string", "description": "Optional. none, or one shell command. job done runs it and saves the output and exit status under ## Proof. Older job files may omit it." },
     "waiting_on": { "type": "string" },
     "claimed_by": { "type": "string" },
     "claimed_at": { "type": "string" },

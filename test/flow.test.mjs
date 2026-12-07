@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 
 // git as that machine: its executor identity and local claims, so the hooks judge it fairly.
-const gitAs = (m, ...a) => execFileSync('git', a, { cwd: m.space, env: m.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const gitAs = (m, ...a) => runGit(a, { cwd: m.space, env: m.env });
 
 const hooks = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks');
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };

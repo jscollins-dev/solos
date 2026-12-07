@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 
 test('job new allocates ids, writes the template and pushes', () => {
   const w = world(); const a = w.machine('alpha@m1');
@@ -104,7 +104,7 @@ test('a push the remote refuses for good (no write access) fails at once, says w
   const remote = a.git('remote', 'get-url', 'origin');
   const hook = path.join(remote, 'hooks', 'pre-receive');
   fs.writeFileSync(hook, '#!/bin/sh\necho "ERROR: Permission to sam/bakery.git denied to tester." >&2\nexit 1\n', { mode: 0o755 });
-  execFileSync('git', ['-C', remote, 'config', 'core.hooksPath', path.join(remote, 'hooks')]); // past any global hooksPath
+  runGit(['-C', remote, 'config', 'core.hooksPath', path.join(remote, 'hooks')]); // past any global hooksPath
   const r = a.run(['start', id]);
   assert.equal(r.code, 4, JSON.stringify(r.json));
   assert.match(r.json.error, /The remote refused the push: Permission to sam\/bakery\.git denied to tester\./);
