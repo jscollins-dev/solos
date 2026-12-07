@@ -10,7 +10,7 @@ Each space pins the core version it was checked against (`"core"` in `space.json
   `test/git.mjs`. That helper, and CI, set `GIT_CONFIG_NOSYSTEM=1` and a global config of only
   `user.useConfigOnly=true`. A test that commits passes the author on that call. `test/rules.test.mjs` runs the
   check on planted violations and lookalikes in `checks/fixtures/`, so a way around a rule stays closed.
-- Work repos. Config `work.json` names the code repos a space, or one job, works in. `solos check --work` reports a commit there with no `Job:` trailer, an unknown job, a job held by someone else, or a commit that lands after the job is done or dropped. The owner's signed commits need not hold the job. A commit GitHub made (a squash or rebase merge) fails, so work repos merge with merge commits. It only reads.
+- Code repos. `solos check --repo` reports a commit in any code repo with no `Job:` trailer, a job no space has, a job held by someone else, or a commit that lands after the job is done or dropped. The job id's prefix picks the space; optional config `repos.json` sets the day checking starts and the repos to skip. The owner's signed commits need not hold the job. A commit GitHub made (a squash or rebase merge) fails, so repos merge with merge commits. It only reads.
 
 ## 0.6.1 (2026-12-06)
 

@@ -9,11 +9,11 @@ import { checkCommits } from '../lib/signers.mjs';
 import { depIds, reviewOf, waitIds, findCycle } from '../lib/deps.mjs';
 import { pipelineFiles, readPipeline } from '../lib/pipeline.mjs';
 import { git } from '../lib/git.mjs';
-import { loadWork, matchingWork, checkWorkCommits } from '../lib/work.mjs';
+import { loadRepos, skippedBy, checkRepoCommits } from '../lib/repos.mjs';
 
 export const meta = {
-  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits; --work checks Job: trailers in a named work repo.',
-  usage: 'solos check [--all] [--commits <from>..<to>] [--work [<path>] [--commits <from>..<to>]]', booleans: ['all'], freezeCheck: false,
+  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits; --repo checks that commits in a code repo name a job their author held.',
+  usage: 'solos check [--all] [--commits <from>..<to>] [--repo [<path>] [--commits <from>..<to>]]', booleans: ['all'], freezeCheck: false,
 };
 
 const STALE_DAYS = 2;
@@ -129,7 +129,7 @@ function checkDeps(space, jobs, seen, add) {
 }
 
 export async function run(ctx) {
-  if (ctx.args.flags.work !== undefined) return workCheck(ctx);
+  if (ctx.args.flags.repo !== undefined) return repoCheck(ctx);
   const { args, out } = ctx;
   let space;
   try { space = ctx.space; } catch (e) {
@@ -196,33 +196,34 @@ function commits(space, range, out) {
   process.exitCode = 1;
 }
 
-// --work [<path>] [--commits <range>]: commits in a repo named in config work.json. Reads only.
-function workCheck(ctx) {
+// --repo [<path>] [--commits <range>]: commits in any code repo, unless config repos.json skips it. Reads only.
+function repoCheck(ctx) {
   const { args, out } = ctx;
-  const where = args.flags.work === true ? process.cwd() : String(args.flags.work);
+  const where = args.flags.repo === true ? process.cwd() : String(args.flags.repo);
   const dir = path.resolve(where);
   const top = git(dir, ['rev-parse', '--show-toplevel'], { allowFail: true });
-  if (!top) usage(`${dir} is not inside a git repo.`, 'Pass the work repo: solos check --work <path>.');
+  if (!top) usage(`${dir} is not inside a git repo.`, 'Pass the code repo: solos check --repo <path>.');
   const range = args.flags.commits;
-  if (range !== undefined && typeof range !== 'string') usage('Which commits?', 'solos check --work [<path>] --commits <from>..<to>, for example origin/main..HEAD.');
+  if (range !== undefined && typeof range !== 'string') usage('Which commits?', 'solos check --repo [<path>] --commits <from>..<to>, for example origin/main..HEAD.');
   const config = ctx.config;
+  if (fs.existsSync(path.join(top, 'space.json'))) refuse(`${top} is a space, not a code repo.`, 'Check a space with solos check --commits <from>..<to> from inside it.');
+  if (fs.existsSync(config) && fs.realpathSync(top) === fs.realpathSync(config)) refuse(`${top} is the SOLOS config repo, not a code repo.`, 'Config changes are the owner\'s; there is no job to check them against.');
   const remotes = (git(top, ['config', '--get-regexp', '^remote\\..*\\.url'], { allowFail: true }) || '')
     .split('\n').filter(Boolean).map(l => l.slice(l.indexOf(' ') + 1));
-  const matched = matchingWork(loadWork(config), top, remotes);
-  if (!matched.length) refuse(`${top} is not named in work.json.`, `Add {"url","space"} for it in ${path.join(config, 'work.json')}. url is matched loosely; path, if set, is this checkout.`);
-  const result = checkWorkCommits(top, typeof range === 'string' ? range : '', matched, config);
-  if (!result) usage(`No commits for "${range || 'HEAD'}" in ${top}.`, 'Pass --commits <from>..<to> with commits that exist in the work repo.');
-  const spaces = [...new Set(matched.map(e => e.space))];
-  out.set('ok', result.problems.length === 0).set('repo', top).set('spaces', spaces).set('checked', result.checked).set('problems', result.problems);
+  const repos = loadRepos(config);
+  if (skippedBy(repos.skip, top, remotes)) refuse(`${top} is skipped in repos.json.`, `Remove it from "skip" in ${path.join(config, 'repos.json')} to check it.`);
+  const result = checkRepoCommits(top, typeof range === 'string' ? range : '', config, repos.since);
+  if (!result) usage(`No commits for "${range || 'HEAD'}" in ${top}.`, 'Pass --commits <from>..<to> with commits that exist in the repo.');
+  out.set('ok', result.problems.length === 0).set('repo', top).set('since', typeof range === 'string' ? null : repos.since).set('checked', result.checked).set('problems', result.problems);
   if (!result.problems.length) {
     out.line(`${path.basename(top)}: ${result.checked} commit${result.checked === 1 ? '' : 's'} tied to a job the committing executor held.`);
-    out.next('solos check --work again on the next commits');
+    out.next('solos check --repo again on the next commits');
     return;
   }
   for (const p of result.problems) out.line(`${p.commit} ${p.subject}: ${p.problem}`);
   out.line(`\n${result.problems.length} problem${result.problems.length === 1 ? '' : 's'} in ${result.checked} commit${result.checked === 1 ? '' : 's'}.`);
   out.next('a commit with no Job: trailer: end the message with Job: <id> for the job you hold',
     'a commit after the job is done, or on a job someone else holds: that work belongs on a job you still hold',
-    result.problems.some(p => /was made by GitHub/.test(p.problem)) && 'a commit made by GitHub: merge pull requests in work repos with a merge commit, not squash or rebase, so your own signed commits land as they are');
+    result.problems.some(p => /was made by GitHub/.test(p.problem)) && 'a commit made by GitHub: merge pull requests with a merge commit, not squash or rebase, so your own signed commits land as they are');
   process.exitCode = 1;
 }

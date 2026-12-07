@@ -1,4 +1,4 @@
-// solos check --work: commits in a repo named by config work.json must carry Job: for a job the author held.
+// solos check --repo: commits in any code repo must carry Job: for a job the author held, unless repos.json skips the repo.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
 import { git as runGit, gitSpawn } from './git.mjs';
-import { loadWork, matchingWork } from '../cli/lib/work.mjs';
+import { loadRepos, skippedBy } from '../cli/lib/repos.mjs';
 
 // test/git.mjs runs git with no identity and no machine config; these keep the (cwd, args, env) shape used below.
 const git = (cwd, args, env) => runGit(args, { cwd, env }).trim();
@@ -39,7 +39,7 @@ function commitWork(work, msg, env = {}) {
   assert.equal(r.code, 0, r.stderr);
 }
 
-// A claimed job and a work repo whose url is the bare remote with a trailing slash, so the match is the loose one.
+// A claimed job and a code repo. No config names the repo: every repo is checked.
 function claimed() {
   const w = world();
   const owner = w.machine('owner@m0');
@@ -49,30 +49,25 @@ function claimed() {
   ok(alpha.run(['start', id], { env: at('2026-12-01T12:00:00Z') }));
   ok(alpha.run(['checkpoint', id, 'Started'], { env: at('2026-12-01T12:10:00Z') }));
   const site = workRepo(w.root);
-  fs.writeFileSync(path.join(alpha.config, 'work.json'), JSON.stringify({
-    repos: [{ url: site.bare + '/', space: 'test' }],
-  }, null, 2) + '\n');
-  const check = (range = `${site.base}..HEAD`) => alpha.run(['check', '--work', site.work, '--commits', range]);
+  const check = (range = `${site.base}..HEAD`) => alpha.run(['check', '--repo', site.work, '--commits', range]);
   return { w, owner, alpha, id, ...site, check };
 }
 
-test('work.json matches a remote loosely and can name one job', () => {
-  const entries = [
-    { url: 'https://Git.Example.com/Someone/Site.git/', path: null, space: 'wbj', job: null },
-    { url: 'https://git.example.com/someone/one.git', path: '/home/me/one', space: 'wbj', job: 'W12' },
-  ];
-  assert.equal(matchingWork(entries, '/tmp/site', ['git@git.example.com:someone/site']).length, 1);
-  assert.equal(matchingWork(entries, '/tmp/other', ['git@git.example.com:someone/other']).length, 0);
-  assert.equal(matchingWork(entries, '/home/me/one', []).length, 1);
-  assert.equal(matchingWork(entries, '/home/me/one', [])[0].job, 'W12');
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-work-'));
-  fs.writeFileSync(path.join(dir, 'work.json'), JSON.stringify({ repos: [{ url: 'https://git.example.com/a.git', path: '~/site', space: 'wbj', job: 'W12' }] }));
-  const loaded = loadWork(dir);
-  assert.equal(loaded[0].path, path.join(os.homedir(), 'site'));
-  assert.equal(loaded[0].job, 'W12');
-  assert.deepEqual(loadWork(path.join(dir, 'absent')), []);
-  fs.rmSync(dir, { recursive: true, force: true });
+test('repos.json skips repos by a loosely matched url or a path, and sets the day checking starts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-repos-'));
+  try {
+    assert.deepEqual(loadRepos(dir), { since: null, skip: [] });
+    fs.writeFileSync(path.join(dir, 'repos.json'), JSON.stringify({
+      since: '2026-12-08',
+      skip: [{ url: 'https://Git.Example.com/Someone/AIOS.git/' }, { path: '~/old-game' }],
+    }));
+    const r = loadRepos(dir);
+    assert.equal(r.since, '2026-12-08');
+    assert.equal(r.skip[1].path, path.join(os.homedir(), 'old-game'));
+    assert.ok(skippedBy(r.skip, '/tmp/aios', ['git@git.example.com:someone/aios']));
+    assert.ok(skippedBy(r.skip, path.join(os.homedir(), 'old-game'), []));
+    assert.equal(skippedBy(r.skip, '/tmp/site', ['git@git.example.com:someone/site']), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a commit with no Job: trailer fails', () => {
@@ -135,32 +130,51 @@ test('a commit on the job the author holds passes, and the check does not write'
     assert.equal(r.ok, true);
     assert.equal(r.checked, 1);
     assert.deepEqual(r.problems, []);
-    assert.deepEqual(r.spaces, ['test']);
+    assert.equal(r.since, null);
     assert.equal(git(work, ['rev-parse', 'HEAD']), before);
     assert.equal(git(work, ['status', '--porcelain']), '');
     assert.equal(alpha.git('status', '--porcelain'), '');
   } finally { w.cleanup(); }
 });
 
-test('a repo named for one job refuses a commit for another, and an unnamed repo is refused', () => {
-  const { w, owner, alpha, id, work, bare, base } = claimed();
+test('a job id no space has fails', () => {
+  const { w, check, work } = claimed();
   try {
-    const other = ok(owner.run(['job', 'new', '--area', 'development', 'The other page'])).id;
-    alpha.git('pull', '-q');
-    ok(alpha.run(['start', other], { env: at('2026-12-01T12:20:00Z') }));
-    fs.writeFileSync(path.join(alpha.config, 'work.json'), JSON.stringify({
-      repos: [{ url: bare, space: 'test', job: id }],
-    }, null, 2) + '\n');
-    commitWork(work, `Wrong job\n\nJob: ${other}`, at('2026-12-01T12:40:00Z'));
-    const r = alpha.run(['check', '--work', work, '--commits', `${base}..HEAD`]);
+    commitWork(work, 'Names another prefix\n\nJob: Z5', at('2026-12-01T12:30:00Z'));
+    const r = check();
     assert.equal(r.code, 1);
-    assert.match(r.json.problems[0].problem, new RegExp(`names ${other}, but this repo is named for ${id}`));
+    assert.match(r.json.problems[0].problem, /names Z5, which is not a job in any space/);
+  } finally { w.cleanup(); }
+});
 
-    const elsewhere = path.join(w.root, 'elsewhere');
-    git(w.root, ['init', '-q', '-b', 'main', elsewhere]);
-    const refused = alpha.run(['check', '--work', elsewhere]);
-    assert.equal(refused.code, 1);
-    assert.match(refused.json.error, /not named in work\.json/);
+test('a skipped repo, a space and the config repo are refused, not checked', () => {
+  const { w, alpha, work, bare } = claimed();
+  try {
+    fs.writeFileSync(path.join(alpha.config, 'repos.json'), JSON.stringify({ skip: [{ url: bare + '/' }] }));
+    let r = alpha.run(['check', '--repo', work]);
+    assert.equal(r.code, 1);
+    assert.match(String(r.json.error), /is skipped in repos\.json/, JSON.stringify(r.json));
+    r = alpha.run(['check', '--repo', alpha.space]);
+    assert.equal(r.code, 1);
+    assert.match(String(r.json.error), /is a space, not a code repo/, JSON.stringify(r.json));
+    r = alpha.run(['check', '--repo', alpha.config]);
+    assert.equal(r.code, 1);
+    assert.match(String(r.json.error), /is the SOLOS config repo/, JSON.stringify(r.json));
+  } finally { w.cleanup(); }
+});
+
+test('with no range, commits before repos.json "since" are not checked; a range is checked whole', () => {
+  const { w, alpha, id, work, base } = claimed();
+  try {
+    commitWork(work, 'Before SOLOS', at('2026-11-15T12:00:00Z'));
+    commitWork(work, `After\n\nJob: ${id}`, at('2026-12-01T12:30:00Z'));
+    fs.writeFileSync(path.join(alpha.config, 'repos.json'), JSON.stringify({ since: '2026-12-01' }));
+    const r = ok(alpha.run(['check', '--repo', work]));
+    assert.equal(r.checked, 1);
+    assert.equal(r.since, '2026-12-01');
+    const ranged = alpha.run(['check', '--repo', work, '--commits', `${base}..HEAD`]);
+    assert.equal(ranged.code, 1);
+    assert.deepEqual(ranged.json.problems.map(p => p.subject), ['Before SOLOS']);
   } finally { w.cleanup(); }
 });
 
@@ -179,7 +193,7 @@ test('a signature names the executor, ahead of the author name', () => {
       GIT_AUTHOR_NAME: 'Pat Example', GIT_AUTHOR_EMAIL: 'pat@example.invalid',
       GIT_COMMITTER_NAME: 'Pat Example', GIT_COMMITTER_EMAIL: 'pat@example.invalid',
     });
-    const r = ok(alpha.run(['check', '--work', work, '--commits', `${base}..HEAD`]));
+    const r = ok(alpha.run(['check', '--repo', work, '--commits', `${base}..HEAD`]));
     assert.equal(r.checked, 1);
     assert.deepEqual(r.problems, []);
   } finally { w.cleanup(); }
