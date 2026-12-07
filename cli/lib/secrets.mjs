@@ -8,7 +8,10 @@ import { git } from './git.mjs';
 export const ALLOW_MARKER = 'solos-allow-secret';
 
 const RULES = [
-  ['private-key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/],
+  // BEGIN or END: with the header gone, the END line still marks a key.
+  ['private-key', /-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/],
+  // A PEM body line (64 base64 characters, mixed case and digits) on its own: a key whose header was removed.
+  ['private-key-body', /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])\s*[A-Za-z0-9+/]{64}\s*$/],
   ['aws-access-key-id', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ['github-token', /\b(?:ghp|gho|ghs)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}/],
   ['stripe-live-key', /\b(?:sk|rk)_live_[A-Za-z0-9]{20,}/],
@@ -43,6 +46,26 @@ export function scanText(text) {
   const found = [];
   text.split('\n').forEach((l, i) => { for (const rule of scanLine(l)) found.push({ line: i + 1, rule }); });
   return found;
+}
+
+// Replaces matched secret values with `[redacted]`. Used for a check's saved output, which must not
+// keep a key the command happened to print. The allow marker is ignored: proof is not a place to opt out.
+export function redactSecrets(text) {
+  if (!text) return '';
+  // A private key spans lines: redact from BEGIN through END as one unit, or to the end of the text when the END
+  // line is missing, so no body line is left behind. Then the line rules.
+  return text.replace(PEM_BLOCK, '[redacted]').split('\n').map(redactLine).join('\n');
+}
+const PEM_BLOCK = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g;
+
+function redactLine(line) {
+  let s = line;
+  for (const [, re] of RULES) s = s.replace(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'), '[redacted]');
+  return s.replace(new RegExp(ASSIGN.source, 'gi'), (full, value) => {
+    if (!randomLooking(value)) return full;
+    const i = full.indexOf(value);
+    return full.slice(0, i) + '[redacted]' + full.slice(i + value.length);
+  });
 }
 
 // Scans the added lines of a unified diff (as from `git diff -U0`). Returns [{ file, line, rule }].

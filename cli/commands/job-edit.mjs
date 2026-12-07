@@ -10,14 +10,15 @@ import { findJob } from '../lib/jobs.mjs';
 import fs from 'node:fs';
 import { pipelineRel, isPipelineName } from '../lib/pipeline.mjs';
 import { resolveDeps, depValue, resolveReviewOf } from '../lib/deps.mjs';
+import { checkFlag } from '../lib/proof.mjs';
 
 export const meta = {
-  name: 'job edit', summary: 'Changes a job: title, next, goal, priority, status, waiting-on, project, client, review, depends-on, review-of, pipeline.',
-  usage: 'solos job edit <id> [--title t] [--next n] [--goal g, or --goal alone to use your editor] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--depends-on id,id|none] [--review-of id|none] [--pipeline name|none] [--review|--no-review] [--model m|none [--expensive]]',
+  name: 'job edit', summary: 'Changes a job: title, next, goal, check, priority, status, waiting-on, project, client, review, depends-on, review-of, pipeline.',
+  usage: 'solos job edit <id> [--title t] [--next n] [--goal g, or --goal alone to use your editor] [--check "<command>"|none] [--priority 1-3] [--status s] [--waiting-on w] [--project p] [--client c] [--depends-on id,id|none] [--review-of id|none] [--pipeline name|none] [--review|--no-review] [--model m|none [--expensive]]',
   booleans: ['review', 'no-review', 'expensive'],
 };
 
-const FIELDS = ['title', 'next', 'goal', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review', 'model', 'depends-on', 'review-of', 'pipeline'];
+const FIELDS = ['title', 'next', 'goal', 'check', 'priority', 'status', 'waiting-on', 'project', 'client', 'review', 'no-review', 'model', 'depends-on', 'review-of', 'pipeline'];
 
 function checkStatus(id, from, to) {
   if (to === 'done') refuse(`job edit does not finish jobs.`, `solos job done ${id} "<outcome>"`);
@@ -37,6 +38,7 @@ export async function run(ctx) {
   if ('status' in f && !STATUSES.includes(f.status)) usage(`"${f.status}" is not a status.`, `Statuses: ${STATUSES.join(', ')}.`);
   for (const k of given) if (f[k] === true && !['review', 'no-review', 'goal'].includes(k)) usage(`--${k} needs a value.`, meta.usage);
   if (f.goal === true) f.goal = editText(getSection(findJob(space, args._[0]).body, 'Goal') || '', 'goal');
+  if ('check' in f) f.check = checkFlag(f.check);
 
   const { job, pushed } = await changeJob(ctx, args._[0], {
     needsPush: 'status' in f,
@@ -63,6 +65,7 @@ export async function run(ctx) {
         changed.push('title');
       }
       if ('next' in f) { job.set('next', f.next); changed.push('next'); }
+      if ('check' in f) { job.set('check', f.check); changed.push('check'); }
       if ('priority' in f) { job.set('priority', String(f.priority)); changed.push('priority'); }
       if (f.review) { job.set('review', space.owner); changed.push('review'); }
       if (f['no-review']) { job.set('review', 'none'); changed.push('review'); }
