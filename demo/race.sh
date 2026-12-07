@@ -49,9 +49,9 @@ echo; echo "-- helper@server:"; head -2 "$T/b.out"
 echo; echo "== Who holds what, as the remote sees it"
 as laptop claude@laptop who | sed -n '1,/^$/p'
 echo "== The winner works; the loser picks another job"
-winner=$(grep -l "you now hold" "$T/a.out" "$T/b.out" | head -1)
+grep -l "you now hold" "$T/a.out" "$T/b.out" > "$T/winner"; winner=$(head -1 "$T/winner")
 if [ "$winner" = "$T/a.out" ]; then w=laptop; we=claude@laptop; l=server; le=helper@server; else w=server; we=helper@server; l=laptop; le=claude@laptop; fi
-as $w $we checkpoint B2 "Called the service company; two dates offered" | head -1
-as $l $le next | head -1
+as $w $we checkpoint B2 "Called the service company; two dates offered" > "$T/w.out"; head -1 "$T/w.out"
+as $l $le next > "$T/l.out"; head -1 "$T/l.out"
 echo; echo "== The history is plain git, one commit per event, with trailers"
 git -C "$T/$w/space" log --format='%s%n%(trailers:key=Executor,key=Event)' -4 | grep -v '^$'
