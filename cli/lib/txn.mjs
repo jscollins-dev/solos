@@ -42,9 +42,9 @@ export async function transact(space, { needsPush, attempt, tries = 5 }) {
 function push(cwd) {
   try { git(cwd, ['push', '--quiet']); return null; } catch (e) { return e.stderr || e.message || 'push failed'; }
 }
-// Lost a race (someone pushed first) or the network blinked: fetch, rebase and try again. Anything else will not
+// Lost a race (someone pushed first; newer git on Linux can say "incorrect old value provided") or the network blinked: fetch, rebase and try again. Anything else will not
 // get better by retrying: no write access, a missing repo, a hook or rule on the remote saying no.
-const retryable = err => /non-fast-forward|fetch first|\[rejected\].*\(stale info\)|cannot lock ref|Could not resolve host|Connection (reset|refused|timed out)|timed out|early EOF|unexpected disconnect/i.test(err)
+const retryable = err => /non-fast-forward|fetch first|\[rejected\].*\(stale info\)|cannot lock ref|incorrect old value provided|Could not resolve host|Connection (reset|refused|timed out)|timed out|early EOF|unexpected disconnect/i.test(err)
   && !denied(err);
 const denied = err => /denied|403|Authentication failed|could not read Username|Repository not found|not found|Write access|read-only|deploy key/i.test(err);
 const firstLine = err => (err.split('\n').map(l => l.replace(/^(remote: |fatal: |error: |ERROR: )+/, '').trim()).find(l => l && !/^To /.test(l)) || 'unknown error').slice(0, 200);
