@@ -1,4 +1,10 @@
 // Output: human lines by default, one JSON object with --json. Every success ends with Next:.
+
+// A reader that stops early (`solos ... | head -1`) closes the pipe. The command's work is already done by the
+// time it writes, so exit quietly rather than crash with an EPIPE stack trace.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (err) => { if (err.code === 'EPIPE') process.exit(0); throw err; });
+}
 export class Out {
   constructor(json = false) { this.json = json; this.lines = []; this.data = {}; this.nextSteps = []; }
   line(s = '') { this.lines.push(s); return this; }

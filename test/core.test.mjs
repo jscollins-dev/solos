@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { world } from './helpers.mjs';
+import { world, CLI } from './helpers.mjs';
 
 test('job new allocates ids, writes the template and pushes', () => {
   const w = world(); const a = w.machine('alpha@m1');
@@ -111,4 +111,17 @@ test('a push the remote refuses for good (no write access) fails at once, says w
   assert.match(r.json.fix, /cannot push to .*git remote set-url origin/);
   assert.equal(a.git('rev-parse', 'HEAD'), before, 'the claim commit is undone');
   w.cleanup();
+});
+
+test('a reader that closes the pipe early gets a quiet exit, not an EPIPE crash', async () => {
+  const { spawn } = await import('node:child_process');
+  for (let i = 0; i < 5; i++) {
+    const child = spawn(process.execPath, [CLI, 'help'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(code, 0, err);
+    assert.doesNotMatch(err, /EPIPE/);
+  }
 });
