@@ -1,12 +1,14 @@
 # SOLOS
 
+[![test](https://github.com/jscollins-dev/solos/actions/workflows/test.yml/badge.svg)](https://github.com/jscollins-dev/solos/actions/workflows/test.yml)
+
 A terminal-first operating system for a one-person business, run by a person and their AI agents through one command.
 
 The rules live in a command that refuses what is wrong, not in a prompt an agent may ignore, and all of the state is
 in git, so several agents can work in one business at once without stepping on each other.
 
 ```sh
-bash demo/race.sh   # two agents start the same job at the same moment: one wins, one is refused (git and Node only)
+npm run demo   # two agents take the same job at the same moment: one wins, one is refused (see Try it)
 ```
 
 ## How it works
@@ -51,14 +53,24 @@ Next: starting workers on every ready job of a plan, a gate for production chang
 
 ## Try it
 
-You need Node 22 or later and git.
+You need git and Node 22 or later, on macOS or Linux. Nothing is installed, and nothing outside a temporary folder
+is touched.
 
 ```sh
 git clone https://github.com/jscollins-dev/solos.git ~/solos/core
 cd ~/solos/core
-npm test           # builds throwaway spaces with local bare repos standing in for GitHub, and races machines
-bash demo/race.sh  # the claim race
 ```
+
+**See it work (about 30 seconds).** Run `npm run demo` (the same as `bash demo/race.sh`). It sets up a pretend
+GitHub and a small bakery's jobs in a temporary folder, has two AI agents take the same job at the same moment, and
+shows that exactly one gets it while the other is told who has it and moves on. It ends with a short summary of
+what happened.
+
+**Run the tests (about a minute and a half).** Run `npm test`. It first checks the code's own rules
+(`checks/rules.mjs`), then runs every test with Node's test runner. Each test builds throwaway spaces with local bare
+repos standing in for GitHub and drives the real `solos` command and real git, including machines racing for the
+same job, so most tests take a few seconds. A passing run ends with `fail 0`. `bash demo/check-race.sh` runs the
+demo eight times and checks each run, as CI does.
 
 To set up a space of your own, start from [solos-example](https://github.com/jscollins-dev/solos-example), which shows the shape of a
 space and walks through a session, then:
@@ -93,7 +105,7 @@ solos job done B12 "Draft in areas/marketing/newsletter/spring.md"   # goes to t
 | `templates/` | the CI workflow for a space, and an example pipeline |
 | `schemas/` | JSON schemas for `space.json`, `executors.json` and job frontmatter |
 | `setup/box.sh` | prepares an Ubuntu server for agents: a Linux user each, SSH keys only, a firewall |
-| `demo/` | `race.sh`, the claim race |
+| `demo/` | `race.sh`, the claim race; `check-race.sh`, which runs it repeatedly and checks each run |
 | `docs/` | the spec and the security model |
 | `test/` | node:test suites, no dependencies |
 
