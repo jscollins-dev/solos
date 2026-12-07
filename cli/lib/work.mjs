@@ -3,7 +3,8 @@
 //
 // Who made a commit: a good signature against the space's allowed_signers, when there is one. Otherwise the
 // git author name, and only when that name is an executor id (name@host) or the owner. Author emails are not
-// executor ids, so an unsigned commit under any other name fails. Nothing stops a person setting that name.
+// executor ids, so an unsigned commit under any other name fails. Nothing stops a person setting that name, so
+// only a signature lets the owner commit without holding the job.
 //
 // The claim is the job file in the space, as of the newest space commit whose committer date is at or before
 // the work commit's committer date. Local claim records are this machine's memory and are not consulted.
@@ -20,6 +21,8 @@ import { refuse } from './errors.mjs';
 
 const home = p => String(p).replace(/^~(?=\/|$)/, os.homedir());
 const FINISHED = new Set(['done', 'dropped']);
+// The committer GitHub uses for squash and rebase merges and for edits made on github.com.
+const GITHUB = 'noreply@github.com';
 
 // [{ url, path, space, job }]. A missing file means the owner has named no work repo.
 export function loadWork(config) {
@@ -85,12 +88,16 @@ function judge(repo, commit, entries, spaceOf, revAt) {
     if (who.bad) { failures.push(who.bad); continue; }
     const rev = revAt(space.root, commit.when);
     const state = rev ? jobState(space.root, space.prefix, id, rev) : null;
+    // The owner's signed commit need not hold the job, as a hand commit in a space need not. The rest still applies.
+    const owner = who.signed && space.isOwner(who.name);
     if (!state) {
       const ever = jobState(space.root, space.prefix, id, 'HEAD');
-      failures.push(ever ? `is by ${who.name}, but nobody holds ${id}` : `names ${id}, which is not a job in ${space.name}`);
+      failures.push(!ever ? `names ${id}, which is not a job in ${space.name}`
+        : owner ? `names ${id} before it was a job in ${space.name}` : `is by ${who.name}, but nobody holds ${id}`);
       continue;
     }
     if (FINISHED.has(state.status)) { failures.push(`lands after ${id} is ${state.status}`); continue; }
+    if (owner) return null;
     if (state.claimed_by !== who.name) failures.push(`is by ${who.name}, but ${state.claimed_by ? `${state.claimed_by} holds ${id}` : `nobody holds ${id}`}`);
     else return null;
   }
@@ -111,7 +118,9 @@ function attribute(repo, commit, space) {
   if (fs.existsSync(signers)) {
     const raw = git(repo, ['-c', `gpg.ssh.allowedSignersFile=${signers}`, 'log', '-1', '--format=%G?%x1f%GS', commit.sha], { allowFail: true }) || '';
     const [status, principal] = raw.split('\x1f');
-    if (status === 'G' && principal) return { name: principal };
+    if (status === 'G' && principal) return { name: principal, signed: true };
+    if (status && status !== 'N' && commit.committerEmail === GITHUB)
+      return { bad: 'was made by GitHub (a squash or rebase merge, or an edit on github.com), so it carries GitHub\'s signature, not a key in allowed_signers' };
     if (status && status !== 'N')
       return { bad: `has no good signature from a key in allowed_signers (status ${status}${principal ? `, signer ${principal}` : ''})` };
   }
@@ -123,7 +132,7 @@ function attribute(repo, commit, space) {
 export function checkWorkCommits(repo, range, entries, config) {
   const spec = range || 'HEAD';
   const revs = new Map();
-  const raw = git(repo, ['log', '--reverse', '--format=%H%x1f%cI%x1f%an%x1f%ae%x1f%s%x1f%P%x1f%B%x1e', spec], { allowFail: true });
+  const raw = git(repo, ['log', '--reverse', '--format=%H%x1f%cI%x1f%an%x1f%ae%x1f%ce%x1f%s%x1f%P%x1f%B%x1e', spec], { allowFail: true });
   if (raw === null) return null;
   const spaces = new Map();
   const spaceOf = name => {
@@ -140,12 +149,12 @@ export function checkWorkCommits(repo, range, entries, config) {
   let checked = 0;
   for (const rec of raw.split('\x1e')) {
     const parts = rec.replace(/^\n/, '').split('\x1f');
-    const [sha, when, author, email, subject, parents] = parts;
+    const [sha, when, author, email, committerEmail, subject, parents] = parts;
     if (!sha) continue;
     checked++;
     if ((parents || '').split(' ').filter(Boolean).length > 1) continue;
-    const body = parts.slice(6).join('\x1f');
-    const problem = judge(repo, { sha, when, author, email, body }, entries, spaceOf, (root, when) => lookupRev(root, when, revs));
+    const body = parts.slice(7).join('\x1f');
+    const problem = judge(repo, { sha, when, author, email, committerEmail, body }, entries, spaceOf, (root, when) => lookupRev(root, when, revs));
     if (problem) problems.push({ commit: sha.slice(0, 8), subject, problem });
   }
   return { checked, problems };

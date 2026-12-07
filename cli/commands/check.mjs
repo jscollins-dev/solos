@@ -222,6 +222,7 @@ function workCheck(ctx) {
   for (const p of result.problems) out.line(`${p.commit} ${p.subject}: ${p.problem}`);
   out.line(`\n${result.problems.length} problem${result.problems.length === 1 ? '' : 's'} in ${result.checked} commit${result.checked === 1 ? '' : 's'}.`);
   out.next('a commit with no Job: trailer: end the message with Job: <id> for the job you hold',
-    'a commit after the job is done, or on a job someone else holds: that work belongs on a job you still hold');
+    'a commit after the job is done, or on a job someone else holds: that work belongs on a job you still hold',
+    result.problems.some(p => /was made by GitHub/.test(p.problem)) && 'a commit made by GitHub: merge pull requests in work repos with a merge commit, not squash or rebase, so your own signed commits land as they are');
   process.exitCode = 1;
 }

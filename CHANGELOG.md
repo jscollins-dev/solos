@@ -4,7 +4,7 @@ Each space pins the core version it was checked against (`"core"` in `space.json
 
 ## Unreleased
 
-- Work repos. Config `work.json` names the code repos a space, or one job, works in. `solos check --work` reports a commit there with no `Job:` trailer, an unknown job, a job held by someone else, or a commit that lands after the job is done or dropped. It only reads.
+- Work repos. Config `work.json` names the code repos a space, or one job, works in. `solos check --work` reports a commit there with no `Job:` trailer, an unknown job, a job held by someone else, or a commit that lands after the job is done or dropped. The owner's signed commits need not hold the job. A commit GitHub made (a squash or rebase merge) fails, so work repos merge with merge commits. It only reads.
 
 ## 0.6.1 (2026-12-06)
 

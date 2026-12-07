@@ -181,3 +181,88 @@ test('a signature names the executor, ahead of the author name', () => {
     assert.deepEqual(r.problems, []);
   } finally { w.cleanup(); }
 });
+
+// A fresh ssh key. With a principal, it goes in the checking machine's allowed_signers; without one, git knows nothing of it.
+function signingKey(w, alpha, name, principal) {
+  const key = path.join(w.root, `${name}.key`);
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', key]);
+  const pub = fs.readFileSync(key + '.pub', 'utf8').trim().split(/\s+/).slice(0, 2).join(' ');
+  if (principal) {
+    fs.appendFileSync(path.join(alpha.space, 'allowed_signers'), `${principal} namespaces="git" ${pub}\n`);
+    // Uncommitted on purpose: the check reads the checkout as it stands, and solos refuses to finish a job over a dirty one.
+    fs.appendFileSync(path.join(alpha.space, '.git', 'info', 'exclude'), 'allowed_signers\n');
+  }
+  return key;
+}
+const signedBy = key => ({ GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'gpg.format', GIT_CONFIG_VALUE_0: 'ssh',
+  GIT_CONFIG_KEY_1: 'user.signingkey', GIT_CONFIG_VALUE_1: key, GIT_CONFIG_KEY_2: 'commit.gpgsign', GIT_CONFIG_VALUE_2: 'true' });
+const as = name => ({ GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: `${name}@test`, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: `${name}@test` });
+
+test('the owner\'s signed commit need not hold the job, but still needs the trailer and a job that is not done', () => {
+  const { w, alpha, id, check, work } = claimed();
+  try {
+    const key = signingKey(w, alpha, 'owner', 'owner');
+    commitWork(work, `Owner fixes a typo\n\nJob: ${id}`, { ...at('2026-12-01T12:30:00Z'), ...as('owner'), ...signedBy(key) });
+    commitWork(work, 'Owner forgets the trailer', { ...at('2026-12-01T12:35:00Z'), ...as('owner'), ...signedBy(key) });
+    ok(alpha.run(['job', 'done', id, 'Shipped'], { env: at('2026-12-01T13:00:00Z') }));
+    commitWork(work, `Owner after done\n\nJob: ${id}`, { ...at('2026-12-01T14:00:00Z'), ...as('owner'), ...signedBy(key) });
+    const r = check();
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.json.problems.map(p => p.subject), ['Owner forgets the trailer', 'Owner after done'], JSON.stringify(r.json.problems));
+    assert.match(r.json.problems[1].problem, new RegExp(`lands after ${id} is done`));
+  } finally { w.cleanup(); }
+});
+
+test('an unsigned commit under the owner\'s name still has to hold the job', () => {
+  const { w, id, check, work } = claimed();
+  try {
+    commitWork(work, `Says it is the owner\n\nJob: ${id}`, { ...at('2026-12-01T12:30:00Z'), ...as('owner') });
+    const r = check();
+    assert.equal(r.code, 1);
+    assert.match(r.json.problems[0].problem, new RegExp(`is by owner, but alpha@m1 holds ${id}`));
+  } finally { w.cleanup(); }
+});
+
+test('a signature from a key not in allowed_signers fails, even under the holder\'s name', () => {
+  const { w, alpha, id, check, work } = claimed();
+  try {
+    signingKey(w, alpha, 'alpha', 'alpha@m1');
+    const stranger = signingKey(w, alpha, 'stranger');
+    commitWork(work, `Unknown key\n\nJob: ${id}`, { ...at('2026-12-01T12:30:00Z'), ...signedBy(stranger) });
+    const r = check();
+    assert.equal(r.code, 1);
+    assert.match(r.json.problems[0].problem, /has no good signature from a key in allowed_signers/);
+  } finally { w.cleanup(); }
+});
+
+test('a commit GitHub made fails and says to merge with a merge commit', () => {
+  const { w, alpha, id, check, work } = claimed();
+  try {
+    signingKey(w, alpha, 'alpha', 'alpha@m1');
+    const github = signingKey(w, alpha, 'github');
+    commitWork(work, `Squashed on GitHub (#3)\n\nJob: ${id}`, {
+      ...at('2026-12-01T12:30:00Z'), ...signedBy(github), GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com',
+    });
+    const r = check();
+    assert.equal(r.code, 1);
+    assert.match(r.json.problems[0].problem, /was made by GitHub/);
+    assert.ok(r.json.next.some(s => /merge commit/.test(s)), JSON.stringify(r.json.next));
+  } finally { w.cleanup(); }
+});
+
+test('a merge commit is exempt; the commits it brings in are checked', () => {
+  const { w, id, check, work } = claimed();
+  try {
+    git(work, ['checkout', '-q', '-b', 'page']);
+    commitWork(work, `On the branch\n\nJob: ${id}`, at('2026-12-01T12:30:00Z'));
+    git(work, ['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(work, 'other.txt'), 'main\n');
+    git(work, ['add', 'other.txt']);
+    git(work, ['commit', '-q', '-m', `On main\n\nJob: ${id}`], at('2026-12-01T12:31:00Z'));
+    const merged = gitResult(work, ['merge', '-q', '--no-ff', '--no-edit', 'page'], at('2026-12-01T12:40:00Z'));
+    assert.equal(merged.code, 0, merged.stderr);
+    const r = ok(check());
+    assert.equal(r.checked, 3);
+    assert.deepEqual(r.problems, []);
+  } finally { w.cleanup(); }
+});

@@ -70,4 +70,5 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - Work repos (`work.json`) are not checked by space CI. `solos check --work` reads them after the fact. Who made an
   unsigned commit is the git author name, and only when that name is the executor id; there is no map from email to
   executor, and setting the author name is enough to pass. A signature against the space's `allowed_signers` is the
-  strong identity. The check uses the space checkout as it stands and does not fetch.
+  strong identity, and only a signed owner commit skips holding the job. Requiring a signature on every work-repo
+  commit waits on `solos setup` turning signing on in work checkouts. The check uses the space checkout as it stands and does not fetch.
