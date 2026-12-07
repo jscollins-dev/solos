@@ -8,7 +8,10 @@ import { redactSecrets } from './secrets.mjs';
 export const CHECK_ENV = 'SOLOS_JOB_CHECK';
 export const DEFAULT_TIMEOUT_SEC = 120;
 const MAX_OUTPUT = 32_000;
-const MAX_BUFFER = 64 * 1024;
+// Per stream. The output is redacted before it is clipped to MAX_OUTPUT characters, so the buffer must hold well
+// past that: up to 4 bytes a character in UTF-8, plus room for a secret that crosses the cut. A check that
+// prints more is stopped by Node (ENOBUFS).
+const MAX_BUFFER = 1024 * 1024;
 
 // `--check` once, with a command. `none` clears it. Repeated flags are a usage error.
 export function checkFlag(v) {
@@ -51,16 +54,14 @@ export function runJobCheck(cwd, command, env = process.env) {
   const r = spawnCheck(command, cwd, seconds, env);
   const elapsed = Date.now() - started;
   const timedOut = r.error?.code === 'ETIMEDOUT' || (r.status === 124 && elapsed >= seconds * 1000 - 250);
-  let stdout = clip(r.stdout);
-  let stderr = clip(r.stderr);
-  if (r.error && r.error.code !== 'ETIMEDOUT' && r.error.code !== 'ENOBUFS')
-    stderr = clip(`${stderr.text}${stderr.text ? '\n' : ''}${r.error.message}`);
+  // Redact first, then clip: a cut through a secret would leave a piece shorter than its rule, in plain text.
+  let err = typeof r.stderr === 'string' ? r.stderr : '';
+  if (r.error && r.error.code !== 'ETIMEDOUT' && r.error.code !== 'ENOBUFS') err = `${err}${err ? '\n' : ''}${r.error.message}`;
+  const stdout = clip(redactSecrets(typeof r.stdout === 'string' ? r.stdout : ''));
+  const stderr = clip(redactSecrets(err));
   const truncated = stdout.truncated || stderr.truncated || r.error?.code === 'ENOBUFS';
   const exit = timedOut ? 124 : (Number.isInteger(r.status) ? r.status : 1);
-  return {
-    command, exit, timedOut, truncated,
-    stdout: redactSecrets(stdout.text), stderr: redactSecrets(stderr.text),
-  };
+  return { command, exit, timedOut, truncated, stdout: stdout.text, stderr: stderr.text };
 }
 
 const indent = s => s.replace(/\s*$/, '').split('\n').map(l => `  ${l}`).join('\n');
