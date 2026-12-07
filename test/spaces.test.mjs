@@ -2,20 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { world, solos } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 
 // The owner's machine, plus a second space "writing" (prefix WR) made with solos space new and pushed to its own remote.
 function twoSpaces() {
   const w = world(); const o = w.machine('owner@m0');
   const remote = path.join(w.root, 'remotes', 'writing.git');
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  runGit(['init', '-q', '--bare', '-b', 'main', remote]);
   const at = (args, cwd = w.root) => solos(args, { cwd, env: o.env });
   // space new clones and commits in a fresh checkout; give it an identity so the test passes on a machine with no global git user.
   const id = { GIT_AUTHOR_NAME: 'owner@m0', GIT_AUTHOR_EMAIL: 'owner@test', GIT_COMMITTER_NAME: 'owner@m0', GIT_COMMITTER_EMAIL: 'owner@test' };
   const r = solos(['space', 'new', 'writing', '--prefix', 'wr', '--areas', 'drafts,ideas', '--repo', remote, '--path', path.join(o.dir, 'writing')], { cwd: w.root, env: { ...o.env, ...id } });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  for (const [k, v] of Object.entries({ 'user.name': 'owner@m0', 'user.email': 'owner@test' })) execFileSync('git', ['config', k, v], { cwd: path.join(o.dir, 'writing') });
+  for (const [k, v] of Object.entries({ 'user.name': 'owner@m0', 'user.email': 'owner@test' })) runGit(['config', k, v], { cwd: path.join(o.dir, 'writing') });
   return { w, o, at };
 }
 
@@ -71,7 +71,7 @@ test('space prefix renames jobs and records the prefix; refuses one in use or wh
   assert.equal(JSON.parse(fs.readFileSync(path.join(o.config, 'spaces.json'), 'utf8')).spaces.find(s => s.name === 'test').prefix, 'Q');
   // Another machine that has not pulled yet still lists the renamed jobs.
   const b = w.machine('beta@m2');
-  execFileSync('git', ['reset', '-q', '--hard', 'HEAD~3'], { cwd: b.space });
+  runGit(['reset', '-q', '--hard', 'HEAD~3'], { cwd: b.space });
   assert.deepEqual(b.run(['jobs']).json.jobs.map(j => j.id), ['Q1', 'Q2', 'Q3']);
   w.cleanup();
 });

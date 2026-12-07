@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { git as runGit } from './git.mjs';
 
 export const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'solos.mjs');
-const sh = (cwd, cmd, args) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const gitEnv = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+const author = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 
 export function world({ areas = ['development', 'marketing', 'finance'], executors } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-test-'));
@@ -16,16 +16,16 @@ export function world({ areas = ['development', 'marketing', 'finance'], executo
   fs.mkdirSync(remotes);
   const seed = (name, files) => {
     const bare = path.join(remotes, `${name}.git`);
-    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+    runGit(['init', '-q', '--bare', '-b', 'main', bare]);
     const tmp = path.join(root, 'seed-' + name);
-    execFileSync('git', ['clone', '-q', bare, tmp], { stdio: 'ignore' });
+    runGit(['clone', '-q', bare, tmp], { stdio: 'ignore' });
     for (const [f, c] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true });
       fs.writeFileSync(path.join(tmp, f), typeof c === 'string' ? c : JSON.stringify(c, null, 2) + '\n');
     }
-    execFileSync('git', ['add', '-A'], { cwd: tmp });
-    execFileSync('git', ['commit', '-q', '-m', 'Seed'], { cwd: tmp, env: { ...process.env, ...gitEnv } });
-    execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], { cwd: tmp, stdio: 'ignore' });
+    runGit(['add', '-A'], { cwd: tmp });
+    runGit(['commit', '-q', '-m', 'Seed'], { cwd: tmp, env: author });
+    runGit(['push', '-q', '-u', 'origin', 'main'], { cwd: tmp, stdio: 'ignore' });
     return bare;
   };
   const spaceRemote = seed('solos-test', {
@@ -44,15 +44,15 @@ export function world({ areas = ['development', 'marketing', 'finance'], executo
     const m = path.join(root, 'machines', executor.replace(/[^a-z0-9]/gi, '_'));
     fs.mkdirSync(m, { recursive: true });
     const config = path.join(m, 'solos-config'); const space = path.join(m, 'solos-test');
-    execFileSync('git', ['clone', '-q', configRemote, config], { stdio: 'ignore' });
-    execFileSync('git', ['clone', '-q', spaceRemote, space], { stdio: 'ignore' });
+    runGit(['clone', '-q', configRemote, config], { stdio: 'ignore' });
+    runGit(['clone', '-q', spaceRemote, space], { stdio: 'ignore' });
     fs.writeFileSync(path.join(config, 'spaces.json'), JSON.stringify({ spaces: [{ name: 'test', repo: spaceRemote, path: space }] }, null, 2));
-    for (const d of [config, space]) for (const [k, v] of Object.entries({ 'user.name': executor, 'user.email': `${executor}@test` })) execFileSync('git', ['config', k, v], { cwd: d });
+    for (const d of [config, space]) for (const [k, v] of Object.entries({ 'user.name': executor, 'user.email': `${executor}@test` })) runGit(['config', k, v], { cwd: d });
     const env = { ...process.env, SOLOS_CONFIG: config, SOLOS_EXECUTOR: executor, SOLOS_STATE: path.join(m, 'state'), SOLOS_TODAY: '2026-12-05' };
     delete env.SOLOS_DEBUG;
     const run = (args, opts = {}) => solos(args, { cwd: space, env: { ...env, ...(opts.env || {}) } });
     const runAsync = (args) => solosAsync(args, { cwd: space, env });
-    return { executor, dir: m, config, space, env, run, runAsync, git: (...a) => sh(space, 'git', a), read: f => fs.readFileSync(path.join(space, f), 'utf8') };
+    return { executor, dir: m, config, space, env, run, runAsync, git: (...a) => runGit(a, { cwd: space }).trim(), read: f => fs.readFileSync(path.join(space, f), 'utf8') };
   }
   return { root, spaceRemote, configRemote, machine, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }

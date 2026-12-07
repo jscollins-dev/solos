@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from './lib/args.mjs';
-import { Out } from './lib/out.mjs';
+import { Out, writeStderr } from './lib/out.mjs';
 import { SolosError } from './lib/errors.mjs';
 import { resolveSpace, configPath, executor } from './lib/config.mjs';
 import { checkFreeze } from './lib/freeze.mjs';
@@ -43,6 +43,6 @@ try {
 } catch (e) {
   if (e instanceof SolosError) { out.fail(e); process.exit(e.code); }
   out.fail(new SolosError(e.message, { code: 5 }));
-  if (process.env.SOLOS_DEBUG) console.error(e.stack);
+  if (process.env.SOLOS_DEBUG) writeStderr(`${e.stack}\n`);
   process.exit(5);
 }

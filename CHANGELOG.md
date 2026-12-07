@@ -2,6 +2,15 @@
 
 Each space pins the core version it was checked against (`"core"` in `space.json`), and its CI runs that tag.
 
+## Unreleased
+
+- The suite enforces three rules that had only shown up as failures. `checks/rules.mjs` refuses a terminal
+  write from `cli/` outside `cli/lib/out.mjs` (any `console`, `process.stdout` or `process.stderr`, including one
+  taken off `process`), a pipe into `head` in `demo/`, and a `git` command argument in `test/` outside
+  `test/git.mjs`. That helper, and CI, set `GIT_CONFIG_NOSYSTEM=1` and a global config of only
+  `user.useConfigOnly=true`. A test that commits passes the author on that call. `test/rules.test.mjs` runs the
+  check on planted violations and lookalikes in `checks/fixtures/`, so a way around a rule stays closed.
+
 ## 0.6.1 (2026-12-06)
 
 - A push the remote refuses for good (no write access, a missing repo, a rule on the remote) now fails at once with

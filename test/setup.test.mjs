@@ -2,15 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { world, solos } from './helpers.mjs';
+import { git as runGit } from './git.mjs';
 
 test('setup links config, clones missing spaces, installs hooks; doctor reports', () => {
   const w = world();
   const fakeHome = path.join(w.root, 'userhome'); fs.mkdirSync(fakeHome);
   const base = path.join(w.root, 'fresh');
   const homeCheckout = path.join(base, 'solos-config');
-  execFileSync('git', ['clone', '-q', w.configRemote, homeCheckout]);
+  runGit(['clone', '-q', w.configRemote, homeCheckout]);
   fs.writeFileSync(path.join(homeCheckout, 'spaces.json'), JSON.stringify({ spaces: [{ name: 'test', repo: w.spaceRemote, path: path.join(base, 'solos-test') }] }));
   const env = { ...process.env, HOME: fakeHome, SOLOS_STATE: path.join(w.root, 'st') };
   delete env.SOLOS_CONFIG; delete env.SOLOS_EXECUTOR;
@@ -18,7 +18,7 @@ test('setup links config, clones missing spaces, installs hooks; doctor reports'
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(fs.readFileSync(path.join(fakeHome, '.config/solos/executor'), 'utf8').trim(), 'alpha@m1');
   assert.ok(fs.existsSync(path.join(base, 'solos-test', 'space.json')));
-  const hp = execFileSync('git', ['config', 'core.hooksPath'], { cwd: path.join(base, 'solos-test'), encoding: 'utf8' }).trim();
+  const hp = runGit(['config', 'core.hooksPath'], { cwd: path.join(base, 'solos-test') }).trim();
   assert.match(hp, /hooks$/);
   const d = solos(['doctor'], { cwd: w.root, env });
   const levels = Object.fromEntries(d.json ? (d.json.checks || []).map(c => [c.what, c.level]) : []);
@@ -40,7 +40,7 @@ test('setup skips spaces that do not list this executor, and keeps going when a 
   const w = world();
   const fakeHome = path.join(w.root, 'userhome2'); fs.mkdirSync(fakeHome);
   const base = path.join(w.root, 'fresh2'); const cfg = path.join(base, 'config');
-  execFileSync('git', ['clone', '-q', w.configRemote, cfg]);
+  runGit(['clone', '-q', w.configRemote, cfg]);
   fs.writeFileSync(path.join(cfg, 'spaces.json'), JSON.stringify({ spaces: [
     { name: 'test', repo: w.spaceRemote, path: path.join(base, 'test'), executors: ['alpha'] },
     { name: 'private', repo: w.spaceRemote, path: path.join(base, 'private'), executors: ['owner'] },
