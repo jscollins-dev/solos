@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { git } from '../cli/lib/git.mjs';
 import { configPath } from '../cli/lib/config.mjs';
-import { loadLeakList, loadPublic, isPublicRemote, scanTree, scanCommits, describe } from '../cli/lib/leaks.mjs';
+import { loadLeakList, loadPublic, isPublicRemote, scanTree, scanCommits, publicTips, describe } from '../cli/lib/leaks.mjs';
 import { refuseHook } from '../cli/lib/guard.mjs';
 
 const cwd = process.cwd();
@@ -19,13 +19,17 @@ if (!isPublicRemote(url, pub) && !isPublicRemote(git(cwd, ['remote', 'get-url', 
 const list = loadLeakList(config);
 const ZERO = /^0+$/;
 const problems = [];
+let tips;
 for (const l of fs.readFileSync(0, 'utf8').split('\n')) {
   const [localRef, localSha, remoteRef, remoteSha] = l.trim().split(/\s+/);
   if (!localSha || ZERO.test(localSha)) continue; // a deletion is always allowed
   const known = remoteSha && !ZERO.test(remoteSha) && git(cwd, ['cat-file', '-e', `${remoteSha}^{commit}`], { allowFail: true }) !== null;
-  // A ref new on the remote: only commits the remote does not already have (anything reachable from its
-  // tracking refs is public already, and would otherwise block every new branch). A first push checks it all.
-  const range = known ? `${remoteSha}..${localSha}` : [localSha, '--not', `--remotes=${remote}`];
+  // A ref new on the remote, or a remote sha this repo does not have: only commits the remote does not already
+  // have, by its tracking refs (anything reachable from them is public already, and would otherwise block every new
+  // branch). publicTips trusts those refs only for a remote that fetches from and pushes to this URL alone; a push
+  // by URL, an alias, or a remote with another URL gets [] and every commit is checked.
+  if (!known && tips === undefined) tips = publicTips(cwd, remote, url);
+  const range = known ? `${remoteSha}..${localSha}` : tips.length ? [localSha, '--not', ...tips] : localSha;
   const here = `${localRef} -> ${remoteRef}`;
   for (const p of scanTree(cwd, localSha, list)) problems.push(`${here}: ${describe(p)}`);
   for (const p of scanCommits(cwd, range, list, pub.allowed_emails)) problems.push(`${here}: ${describe(p)}`);
