@@ -22,7 +22,10 @@ const RULES = [
   ['doppler-token', /\bdp\.(?:st|pt)\.[A-Za-z0-9._-]{20,}/],
 ];
 // NAME_TOKEN=..., client_secret: "...", PASSWORD = '...' followed by a long value.
-const ASSIGN = /[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_.-]{20,})/i;
+// The name starts at a word's start and is at most 64 characters around the keyword. Without that bound the match
+// is retried from every position of a long word and its time grows with the square of the line (a check printing
+// one 80,000-character line took 9 seconds to redact).
+const ASSIGN = /(?<![A-Za-z0-9_])[A-Za-z0-9_]{0,64}?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY)[A-Za-z0-9_]{0,64}["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_.-]{20,})/i;
 
 function entropy(s) {
   const n = {};
