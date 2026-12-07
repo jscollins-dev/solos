@@ -46,7 +46,8 @@ small server since December 2026. Version 0.6. The design is settled; commands s
 [CHANGELOG.md](CHANGELOG.md) lists what each release added.
 
 Built: the job lifecycle and session commands, claims, review, ask and answer, freeze, offline queueing, signed
-commits checked in CI, a secret scan, a leak check for public repos, dependencies, reviews and pipelines.
+commits checked in CI, a secret scan, a leak check for public repos, a check that commits in your code repos carry
+the job, dependencies, reviews and pipelines.
 Next: starting workers on every ready job of a plan, a gate for production changes, and budgets.
 
 ## Try it

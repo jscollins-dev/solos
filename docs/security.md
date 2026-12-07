@@ -74,3 +74,8 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   one since they last looked, but nothing can compare it with the chat it came from.
 - The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to
   everything.
+- Code repos are not checked by space CI or hooks. `solos check --repo` reads them after the fact. Who made an
+  unsigned commit is the git author name, and only when that name is the executor id; there is no map from email to
+  executor, and setting the author name is enough to pass. A signature against the space's `allowed_signers` is the
+  strong identity, and only a signed owner commit skips holding the job. Requiring a signature on every code-repo
+  commit waits on `solos setup` turning signing on in code checkouts. The check uses the space checkout as it stands and does not fetch.

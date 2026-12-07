@@ -4,7 +4,7 @@ The contract every part of the `solos` command follows. Code that disagrees with
 
 ## Words
 
-- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`, `public.json`.
+- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`, `public.json`, `repos.json`.
 - **Space:** one repo of work (`solos-<name>`), with `space.json` at its root.
 - **Executor:** who runs a command, as `name@host` (for example `claude@laptop`). The owner is the executor named in `space.json` `owner` (for example `sam`).
 - **Job:** one markdown file with flat frontmatter. One job, one holder.
@@ -317,6 +317,35 @@ Matching is case-insensitive and whole-word: a listed `sam` matches `Sam` and `s
 **`hooks/pre-push`** runs on every push. It finds config the same way the command does; with no config, or a remote not in `public.json`, it does nothing. For each pushed ref it scans the tree at the local commit and the commits in `<remote sha>..<local sha>` (every commit the local sha reaches when the ref is new on the remote, or the remote sha is unknown locally). Deleting a remote ref always passes. On any problem it refuses the whole push and lists each one as `file:line has "<string>"` or `commit <sha>: <where> ...`, with the fix. Printing the string is fine: the hook runs only on the owner's machines.
 
 **`solos leak-check [<path>] [--rev <rev>] [--json]`** runs the same tree scan at `<rev>` (default `HEAD`) and the commit scan over the whole history `<rev>` reaches, on any repo, public or not. Exit 0 when clean, 1 with the list otherwise; with `--json` the refusal carries `problems`: `[{ file, line, term }]` for files (`line` 0 means the file's path) and `[{ commit, where, line?, term?, email? }]` for commits.
+
+## Code repos
+
+A job's file lives in its space. The code it changes lives in a code repo: any other repo the owner works in. Every code repo is covered; there is no list of them. A commit names its job with `Job: <id>`, and the id's prefix says which space governs it (`W12` belongs to the space whose job prefix is `W`). Job prefixes are unique across spaces, so the id is enough.
+
+Config `repos.json` is optional. It sets the day checking starts and names the repos SOLOS should skip (for example a repo whose commits come from bots that do not use SOLOS jobs yet). A missing file checks every repo and all of its history.
+
+```json
+{
+  "since": "2026-12-08",
+  "skip": [
+    { "url": "https://github.com/someone/AIOS.git" },
+    { "path": "~/src/old-game" }
+  ]
+}
+```
+
+- `since` is a day (`YYYY-MM-DD`). With no `--commits` range, commits whose committer date is before it are not checked, so a repo's history from before SOLOS is not reported. A range is always checked whole.
+- `skip` entries follow `public.json`: `url` compared loosely (https and ssh, a trailing `.git` or `/`, case), or `path`, this machine's checkout, with `~` allowed. A skipped repo is refused, not passed.
+- A space and the config repo are not code repos: `solos check --repo` refuses them. A space is checked with `solos check --commits`.
+- A commit carries `Job: <id>`, the same trailer a hand commit in a space uses. Merge commits are exempt, as they are in a space, and the commits a merge brings in are checked.
+- Merge pull requests with a merge commit. A squash or rebase merge on GitHub, or an edit made on github.com, is a new commit that GitHub signs with its own key, which is not in `allowed_signers`, so it fails ("was made by GitHub"). A merge commit keeps the executor's own signed commits as they are.
+- `solos check --repo [<path>] [--commits <from>..<to>]` reads those commits. It does not write, fetch, pull or rewrite. `<path>` defaults to the current directory. With no range it checks every commit `HEAD` reaches, from `since` on. Exit 0 when clean, 1 when a commit fails or the repo is skipped, a space or the config repo. A path that is not a git repo, or a range that does not exist, is a usage error (exit 2). `--json` matches `solos check --commits`: `problems` is `[{ commit, subject, problem }]`, plus `repo`, `since` and `checked`. It is not refused while the executor is frozen, same as `solos check`.
+- A commit fails when it has no `Job:` trailer (or `Job: none`); names an id no space's prefix claims; names a job that is not in its space; was made by someone other than the executor who held it then; or lands after that job is `done` or `dropped`. When an id's prefix matches no space checked out on this machine and some space in `spaces.json` is not checked out, the run is refused, since that space's prefix is unknown here.
+- Who made it: a good signature against the space's `allowed_signers`, as that file stands now, names the executor. An unsigned commit counts only when its git author name is an executor id (`name@host`) or the owner. The author email is not an executor id. That match is loose: nothing stops someone setting their author name to an executor id. A signature that is not good fails closed and the author name is not used instead. `solos` has no map from email to executor.
+- The owner's signed commit does not have to hold the job, as a hand commit in a space does not. It still needs the trailer, a job in the space, and a job that was not yet `done` or `dropped`. An unsigned commit under the owner's name gets no exemption: it has to hold the job like anyone else's.
+- The claim is `claimed_by` on the job file, including a reservation, in the newest space commit whose committer date is at or before the code commit's committer date. The same revision's `status` says whether the job was already `done` or `dropped`. Local claim files are not read. The space checkout is used as it stands on this machine.
+- The check reports after the fact; it is how the owner sees whether agents working unwatched tie their commits to jobs. A monitor that runs it every day checks only new commits: it keeps the last commit it checked for each repo, passes `--commits <last>..<head>`, and moves the mark forward only after a run that finished, so a missed or failed run skips nothing. The mark is a commit, not a time: committer dates are set by whoever commits, and a rebase rewrites them.
+- `solos setup` does not install hooks on code repos yet. The space hooks do nothing about `Job:` outside a space. A hook that refuses a commit without a held job, at commit time, is left for later.
 
 ## Output
 
