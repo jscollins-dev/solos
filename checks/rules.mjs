@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// A root to check can be passed, so test/rules.test.mjs can run this on checks/fixtures.
+const root = path.resolve(process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const rel = p => path.relative(root, p);
 const problems = [];
 const seen = new Set();
@@ -90,11 +91,13 @@ for (const file of codeFiles(path.join(root, 'cli'))) {
   for (const [re, what] of writeRes) {
     for (const m of masked.matchAll(re)) refuse(rel(file), lineAt(text, m.index), what + '.', writeFix);
   }
+  // process['stdout']: the key is a string, which mask() blanks, so this one reads the text itself.
+  for (const m of text.matchAll(/\bprocess\s*\[\s*['"`]std(?:out|err)['"`]/g)) refuse(rel(file), lineAt(text, m.index), 'uses process.stdout or process.stderr.', writeFix);
 }
 
-// 2. A pipe into head, including a continued line and a path (`| /usr/bin/head`). `|| head` is not a pipe.
+// 2. A pipe into head, including a continued line, a path (`| /usr/bin/head`) and bash's `|&`. `|| head` is not a pipe.
 // `head -n file` with no pipe is fine.
-const pipeHead = /(?<!\|)\|\s*(?:\\\n\s*)*(?:\S*\/)?head\b/g;
+const pipeHead = /(?<!\|)\|(?!\|)&?\s*(?:\\\n\s*)*(?:\S*\/)?head\b/g;
 const headFix = 'Fix: do not pipe demo/ into head. Write the command output to a file, then read the line from that file. head closes the pipe and the command can die with EPIPE.';
 for (const file of walk(path.join(root, 'demo'))) {
   const text = fs.readFileSync(file, 'utf8');
@@ -161,7 +164,7 @@ function isGitCommand(raw) {
 function precededByArg(text, index) {
   let j = index - 1;
   while (j >= 0 && /\s/.test(text[j])) j--;
-  return j >= 0 && '([,='.includes(text[j]);
+  return j >= 0 && '([,=:'.includes(text[j]);
 }
 
 if (problems.length) {
