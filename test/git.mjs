@@ -1,14 +1,14 @@
-// The only place tests spawn git. The name is the rule: a machine's or CI's git identity
-// never decides whether the suite passes.
+// The only place tests spawn git. The config hides this machine's identity and does not
+// invent one: a commit passes its author on that call (see spaces.test.mjs).
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// user.useConfigOnly stops git inventing a name from the login. The name and email are the
-// test identity, so a commit still has an author when the checkout has none of its own.
-export const configText = '[user]\n\tuseConfigOnly = true\n\tname = SOLOS Test\n\temail = solos-test@example.invalid\n';
+// user.useConfigOnly stops git inventing a name from the login or from EMAIL. There is no
+// name or email here, so a missing author fails on a laptop and in CI the same way.
+export const configText = '[user]\n\tuseConfigOnly = true\n';
 
 const main = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (main) {
@@ -19,7 +19,7 @@ if (main) {
 const configFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'solos-git-')), 'config');
 fs.writeFileSync(configFile, configText);
 // solos itself spawns git with the test's environment, so the isolation has to be on the
-// process, not only on the git() calls below. A direct spawn is still refused by checks/hot.mjs.
+// process, not only on the git() calls below. A direct spawn is still refused by checks/rules.mjs.
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.GIT_CONFIG_GLOBAL = configFile;
 

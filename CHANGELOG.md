@@ -4,11 +4,11 @@ Each space pins the core version it was checked against (`"core"` in `space.json
 
 ## Unreleased
 
-- The suite enforces three rules that had only shown up as failures. `checks/hot.mjs` refuses a write to the
-  terminal from `cli/` outside `cli/lib/out.mjs`, a `| head` in `demo/`, and a git spawn in `test/` outside
-  `test/git.mjs`. That helper, and CI, run git with an isolated config (`GIT_CONFIG_NOSYSTEM=1`,
-  `user.useConfigOnly=true`, and a fixed test identity) so a laptop with no global identity and a runner that
-  used to set one see the same thing.
+- The suite enforces three rules that had only shown up as failures. `checks/rules.mjs` refuses a terminal
+  write from `cli/` outside `cli/lib/out.mjs` (any `console`, `process.stdout` or `process.stderr`, including one
+  taken off `process`), a pipe into `head` in `demo/`, and a `git` command argument in `test/` outside
+  `test/git.mjs`. That helper, and CI, set `GIT_CONFIG_NOSYSTEM=1` and a global config of only
+  `user.useConfigOnly=true`. A test that commits passes the author on that call.
 
 ## 0.6.1 (2026-12-06)
 

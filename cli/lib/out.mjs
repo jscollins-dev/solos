@@ -8,7 +8,7 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 // Hooks and the debug stack are not command output, but they still write here so a closed pipe
-// is the same quiet EPIPE as everywhere else. checks/hot.mjs allows these calls only in this file.
+// is the same quiet EPIPE as everywhere else. checks/rules.mjs allows these calls only in this file.
 export const writeStdout = text => { process.stdout.write(text); };
 export const writeStderr = text => { process.stderr.write(text); };
 export class Out {
