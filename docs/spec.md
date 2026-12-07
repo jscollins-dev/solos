@@ -4,7 +4,7 @@ The contract every part of the `solos` command follows. Code that disagrees with
 
 ## Words
 
-- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`, `public.json`.
+- **Config:** the owner's private install repo (`solos-config`). Holds `spaces.json`, `freeze.json`, `box.json`, `rules/`, `leak-check.txt`, `public.json`, `work.json`.
 - **Space:** one repo of work (`solos-<name>`), with `space.json` at its root.
 - **Executor:** who runs a command, as `name@host` (for example `claude@laptop`). The owner is the executor named in `space.json` `owner` (for example `sam`).
 - **Job:** one markdown file with flat frontmatter. One job, one holder.
@@ -298,6 +298,28 @@ Matching is case-insensitive and whole-word: a listed `sam` matches `Sam` and `s
 **`hooks/pre-push`** runs on every push. It finds config the same way the command does; with no config, or a remote not in `public.json`, it does nothing. For each pushed ref it scans the tree at the local commit and the commits in `<remote sha>..<local sha>` (every commit the local sha reaches when the ref is new on the remote, or the remote sha is unknown locally). Deleting a remote ref always passes. On any problem it refuses the whole push and lists each one as `file:line has "<string>"` or `commit <sha>: <where> ...`, with the fix. Printing the string is fine: the hook runs only on the owner's machines.
 
 **`solos leak-check [<path>] [--rev <rev>] [--json]`** runs the same tree scan at `<rev>` (default `HEAD`) and the commit scan over the whole history `<rev>` reaches, on any repo, public or not. Exit 0 when clean, 1 with the list otherwise; with `--json` the refusal carries `problems`: `[{ file, line, term }]` for files (`line` 0 means the file's path) and `[{ commit, where, line?, term?, email? }]` for commits.
+
+## Work repos
+
+A job's file lives in its space. The code it changes often lives in another repo. Config `work.json` names those repos. Paths are per machine, so they live in config, as `public.json` and `spaces.json` do, and not in the job file. One list is enough: each repo names the space whose jobs govern it, and may name a single job. A missing file means no work repo. The owner writes it; executors can read config and cannot push it.
+
+```json
+{
+  "repos": [
+    { "url": "git@git.example.com:someone/syk-site.git", "path": "~/src/syk-site", "space": "wbj" },
+    { "url": "https://git.example.com/someone/one-page.git", "space": "wbj", "job": "W12" }
+  ]
+}
+```
+
+- `url` and `path` follow `public.json`: loose comparison (https and ssh, a trailing `.git` or `/`, case), and `path` optional with `~` allowed. A commit is covered when any entry matches a remote of the checkout or names that checkout as `path`.
+- `space` is required. `job` is optional. With `job`, only that job may be named in the repo. Without it, any job in the space may. A commit is allowed by any matching entry, so a space-wide entry is not narrowed by also listing one job for the same repo.
+- A commit in a work repo carries `Job: <id>`, the same trailer a hand commit in a space uses. Merge commits are exempt, as they are in a space.
+- `solos check --work [<path>] [--commits <from>..<to>]` reads those commits. It does not write, fetch, pull or rewrite. `<path>` defaults to the current directory. With no range it checks every commit `HEAD` reaches. Exit 0 when clean, 1 when a commit fails or the repo is not named in `work.json`. A path that is not a git repo, or a range that does not exist, is a usage error (exit 2). `--json` matches `solos check --commits`: `problems` is `[{ commit, subject, problem }]`, plus `repo`, `spaces` and `checked`. It is not refused while the executor is frozen, same as `solos check`.
+- A commit fails when it has no `Job:` trailer (or `Job: none`); names a job the repo is not for; names a job that is not in the space; was made by someone other than the executor who held it then; or lands after that job is `done` or `dropped`.
+- Who made it: a good signature against the space's `allowed_signers`, as that file stands now, names the executor. An unsigned commit counts only when its git author name is an executor id (`name@host`) or the owner. The author email is not an executor id. That match is loose: nothing stops someone setting their author name to an executor id. A signature that is not good fails closed and the author name is not used instead. `solos` has no map from email to executor.
+- The claim is `claimed_by` on the job file, including a reservation, in the newest space commit whose committer date is at or before the work commit's committer date. The same revision's `status` says whether the job was already `done` or `dropped`. Local claim files are not read. The space checkout is used as it stands on this machine.
+- `solos setup` does not install hooks on work repos. The space hooks do nothing about `Job:` outside a space, so pointing `core.hooksPath` at them would not require the trailer. A hook that checks the trailer against the claim on this machine is left for later.
 
 ## Output
 

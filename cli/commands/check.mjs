@@ -8,10 +8,12 @@ import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { checkCommits } from '../lib/signers.mjs';
 import { depIds, reviewOf, waitIds, findCycle } from '../lib/deps.mjs';
 import { pipelineFiles, readPipeline } from '../lib/pipeline.mjs';
+import { git } from '../lib/git.mjs';
+import { loadWork, matchingWork, checkWorkCommits } from '../lib/work.mjs';
 
 export const meta = {
-  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits.',
-  usage: 'solos check [--all] [--commits <from>..<to>]', booleans: ['all'], freezeCheck: false,
+  name: 'check', summary: 'Validates the space and its jobs. --all also reports stale claims; --commits checks signatures and claims in a range of commits; --work checks Job: trailers in a named work repo.',
+  usage: 'solos check [--all] [--commits <from>..<to>] [--work [<path>] [--commits <from>..<to>]]', booleans: ['all'], freezeCheck: false,
 };
 
 const STALE_DAYS = 2;
@@ -127,6 +129,7 @@ function checkDeps(space, jobs, seen, add) {
 }
 
 export async function run(ctx) {
+  if (ctx.args.flags.work !== undefined) return workCheck(ctx);
   const { args, out } = ctx;
   let space;
   try { space = ctx.space; } catch (e) {
@@ -190,5 +193,35 @@ function commits(space, range, out) {
   out.line(`\n${problems.length} problem${problems.length === 1 ? '' : 's'} in ${checked} commit${checked === 1 ? '' : 's'}.`);
   out.next(`a commit made outside solos or without signing: tell ${space.owner}; history is only rewritten by ${space.owner}`,
     'an executor without a key in allowed_signers: solos setup --signing-key <key>, then the owner adds the line it prints');
+  process.exitCode = 1;
+}
+
+// --work [<path>] [--commits <range>]: commits in a repo named in config work.json. Reads only.
+function workCheck(ctx) {
+  const { args, out } = ctx;
+  const where = args.flags.work === true ? process.cwd() : String(args.flags.work);
+  const dir = path.resolve(where);
+  const top = git(dir, ['rev-parse', '--show-toplevel'], { allowFail: true });
+  if (!top) usage(`${dir} is not inside a git repo.`, 'Pass the work repo: solos check --work <path>.');
+  const range = args.flags.commits;
+  if (range !== undefined && typeof range !== 'string') usage('Which commits?', 'solos check --work [<path>] --commits <from>..<to>, for example origin/main..HEAD.');
+  const config = ctx.config;
+  const remotes = (git(top, ['config', '--get-regexp', '^remote\\..*\\.url'], { allowFail: true }) || '')
+    .split('\n').filter(Boolean).map(l => l.slice(l.indexOf(' ') + 1));
+  const matched = matchingWork(loadWork(config), top, remotes);
+  if (!matched.length) refuse(`${top} is not named in work.json.`, `Add {"url","space"} for it in ${path.join(config, 'work.json')}. url is matched loosely; path, if set, is this checkout.`);
+  const result = checkWorkCommits(top, typeof range === 'string' ? range : '', matched, config);
+  if (!result) usage(`No commits for "${range || 'HEAD'}" in ${top}.`, 'Pass --commits <from>..<to> with commits that exist in the work repo.');
+  const spaces = [...new Set(matched.map(e => e.space))];
+  out.set('ok', result.problems.length === 0).set('repo', top).set('spaces', spaces).set('checked', result.checked).set('problems', result.problems);
+  if (!result.problems.length) {
+    out.line(`${path.basename(top)}: ${result.checked} commit${result.checked === 1 ? '' : 's'} tied to a job the committing executor held.`);
+    out.next('solos check --work again on the next commits');
+    return;
+  }
+  for (const p of result.problems) out.line(`${p.commit} ${p.subject}: ${p.problem}`);
+  out.line(`\n${result.problems.length} problem${result.problems.length === 1 ? '' : 's'} in ${result.checked} commit${result.checked === 1 ? '' : 's'}.`);
+  out.next('a commit with no Job: trailer: end the message with Job: <id> for the job you hold',
+    'a commit after the job is done, or on a job someone else holds: that work belongs on a job you still hold');
   process.exitCode = 1;
 }
