@@ -15,7 +15,9 @@ test('rules.mjs refuses each planted violation, with a Fix: line for each', () =
   assert.deepEqual(refused, [
     'cli/writes.js:1',
     'cli/writes.mjs:1', 'cli/writes.mjs:2', 'cli/writes.mjs:3', 'cli/writes.mjs:4', 'cli/writes.mjs:5',
-    'demo/pipes.sh:1', 'demo/pipes.sh:3', 'demo/pipes.sh:4', 'demo/pipes.sh:6', 'demo/pipes.sh:7',
+    'demo/pipes.sh:2', 'demo/pipes.sh:4', 'demo/pipes.sh:5', 'demo/pipes.sh:7', 'demo/pipes.sh:8',
+    'demo/git-config.sh:1', 'demo/git-config.sh:2', 'demo/git-config.sh:3', 'demo/git-config.sh:4', 'demo/git-config.sh:5', 'demo/git-config.sh:7',
+    'demo/no-isolation.sh:1', 'demo/no-isolation.sh:2',
     'test/spawns.mjs:2', 'test/spawns.mjs:3', 'test/spawns.mjs:4', 'test/spawns.mjs:6',
   ].sort());
   const lines = r.stderr.trim().split('\n');

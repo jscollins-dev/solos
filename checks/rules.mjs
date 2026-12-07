@@ -1,6 +1,7 @@
 // The check is the rule. `npm test` runs this before the suite.
 //   cli/ touches the terminal only through cli/lib/out.mjs
 //   demo/ does not pipe into head
+//   demo/ runs git, or solos (which spawns git), only after it has shut out this machine's git config
 //   test/ passes git to a command only through test/git.mjs
 import fs from 'node:fs';
 import path from 'node:path';
@@ -165,6 +166,27 @@ function precededByArg(text, index) {
   let j = index - 1;
   while (j >= 0 && /\s/.test(text[j])) j--;
   return j >= 0 && '([,=:'.includes(text[j]);
+}
+
+// 4. demo/ runs on whatever git config the machine has, unless it shuts it out first: a developer with commit.gpgsign=true
+// got signing prompts, and a demo that clones through a url rewrite broke. A script that runs git, or solos (which spawns
+// git), must set GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL, and unset GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS, above the first such call. demo/check-race.sh runs git
+// under a hostile config on purpose; a call there says so with `# git-config: hostile on purpose` on the same line.
+const isoFix = 'Fix: in demo/, set GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL (to an empty file) and unset GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS above the first git or solos call, as demo/race.sh does. Without it the demo reads this machine\'s git config. A call that must run under a hostile config ends its line with `# git-config: hostile on purpose`.';
+const hostileOk = '# git-config: hostile on purpose';
+// A command word at the start of a command: after a line start, ; & | ( { ` or $( , past VAR=x words and env.
+const callRe = /(?:^|[;&|({`]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:env\s+(?:[A-Za-z_]\w*=\S*\s+)*)?(?:git|solos)(?=\s|$)|\bnode\s+\S*solos\.mjs\b/;
+const isolations = [/\bGIT_CONFIG_NOSYSTEM=/, /\bGIT_CONFIG_GLOBAL=/, /\bunset\b.*\bGIT_CONFIG_COUNT\b/, /\bunset\b.*\bGIT_CONFIG_PARAMETERS\b/];
+for (const file of walk(path.join(root, 'demo')).filter(f => f.endsWith('.sh'))) {
+  const done = isolations.map(() => false); // each part of the isolation, once it has been seen above
+  fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+    const code = line.replace(/(^|\s)#.*$/, '');
+    if (/^\s*\w+\s*\(\)/.test(code)) return; // a function definition is not a call
+    if (callRe.test(code) && !line.includes(hostileOk) && !done.every(Boolean)) {
+      refuse(rel(file), i + 1, 'runs git or solos before this script shuts out the machine\'s git config.', isoFix);
+    }
+    isolations.forEach((re, k) => { if (re.test(code)) done[k] = true; });
+  });
 }
 
 if (problems.length) {

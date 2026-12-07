@@ -4,6 +4,7 @@ Each space pins the core version it was checked against (`"core"` in `space.json
 
 ## Unreleased
 
+- `npm run demo` no longer reads the machine's git config: no system file, no `~/.gitconfig`, and none passed through `GIT_CONFIG_*` environment variables, so a developer with `commit.gpgsign=true` gets the same demo as everyone else. `demo/check-race.sh` runs the demo under a hostile config, and `checks/rules.mjs` refuses a git or solos call in `demo/` above the isolation. The product still reads your git config; `solos setup` relies on that.
 - The suite enforces three rules that had only shown up as failures. `checks/rules.mjs` refuses a terminal
   write from `cli/` outside `cli/lib/out.mjs` (any `console`, `process.stdout` or `process.stderr`, including one
   taken off `process`), a pipe into `head` in `demo/`, and a `git` command argument in `test/` outside
