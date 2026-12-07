@@ -54,13 +54,13 @@ Next: starting workers on every ready job of a plan, a gate for production chang
 You need Node 22 or later and git.
 
 ```sh
-git clone <this repo's URL> ~/solos/core
+git clone https://github.com/jscollins-dev/solos.git ~/solos/core
 cd ~/solos/core
 npm test           # builds throwaway spaces with local bare repos standing in for GitHub, and races machines
 bash demo/race.sh  # the claim race
 ```
 
-To set up a space of your own, start from the `solos-example` repo, published next to this one, which shows the shape of a
+To set up a space of your own, start from [solos-example](https://github.com/jscollins-dev/solos-example), which shows the shape of a
 space and walks through a session, then:
 
 ```sh

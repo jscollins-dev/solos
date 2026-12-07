@@ -12,6 +12,14 @@
     "automation"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jscollins-dev/solos.git"
+  },
+  "homepage": "https://github.com/jscollins-dev/solos#readme",
+  "bugs": {
+    "url": "https://github.com/jscollins-dev/solos/issues"
+  },
   "type": "module",
   "bin": {
     "solos": "cli/solos.mjs"
