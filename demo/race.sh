@@ -10,14 +10,11 @@
 set -euo pipefail
 CORE="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-# Git config isolation. This must stay above the first git call, and solos spawns git, so above the first solos call too.
-# The demo runs on whatever this machine's git config says (commit.gpgsign, url.*.insteadOf, core.hooksPath), unless it is shut out.
-# Same idea as test/git.mjs, with every way config gets in: the system file, ~/.gitconfig and $XDG_CONFIG_HOME/git/config,
-# and config passed through the environment. checks/rules.mjs refuses a git call above this block.
-: > "$T/gitconfig"
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM="$T/gitconfig" GIT_CONFIG_GLOBAL="$T/gitconfig"
-unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
-for v in $(compgen -e | grep -E '^GIT_CONFIG_(KEY|VALUE)_[0-9]+$' || true); do unset "$v"; done
+# Git config isolation, the same definition the tests use (checks/isolated-git.sh). This must stay above the first git call,
+# and solos spawns git, so above the first solos call too. Without it the demo runs on whatever this machine's git config
+# says (commit.gpgsign, url.*.insteadOf, core.hooksPath), whether from a file or from GIT_CONFIG_* in the environment.
+# checks/rules.mjs refuses a git or solos call above this line, or anything that undoes it.
+. "$CORE/checks/isolated-git.sh" "$T" empty
 solos() { node "$CORE/cli/solos.mjs" "$@"; }
 export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
 

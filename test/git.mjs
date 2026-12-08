@@ -1,30 +1,29 @@
-// The only place tests spawn git. The config hides this machine's identity and does not
-// invent one: a commit passes its author on that call (see spaces.test.mjs).
+// The only place tests spawn git. It hides this machine's git config, from every source, and does not invent an
+// identity: a commit passes its author on that call (see spaces.test.mjs). The definition of "hides" is
+// checks/isolated-git.mjs, shared with demo/race.sh through checks/isolated-git.sh; checks/rules.mjs refuses this file
+// without it. Config a test adds on purpose goes in a call's env (GIT_CONFIG_COUNT and its keys, as signers.test.mjs does).
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isolatedEnv, isolationVars, writeConfig } from '../checks/isolated-git.mjs';
 
-// user.useConfigOnly stops git inventing a name from the login or from EMAIL. There is no
-// name or email here, so a missing author fails on a laptop and in CI the same way.
-export const configText = '[user]\n\tuseConfigOnly = true\n';
+// user.useConfigOnly: there is no name or email in the config, so a commit with no author fails everywhere.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-git-'));
+process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+const configFile = writeConfig(dir, { useConfigOnly: true });
+const vars = isolationVars(configFile);
 
-const main = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (main) {
-  process.stdout.write(configText);
-  process.exit(0);
-}
+// solos itself spawns git with the test's environment, so the isolation has to be on the process, not only on the
+// git() calls below. A direct spawn is still refused by checks/rules.mjs.
+const isolated = isolatedEnv(process.env, configFile);
+for (const k of Object.keys(process.env)) if (!(k in isolated)) delete process.env[k];
+Object.assign(process.env, isolated);
 
-const configFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'solos-git-')), 'config');
-fs.writeFileSync(configFile, configText);
-// solos itself spawns git with the test's environment, so the isolation has to be on the
-// process, not only on the git() calls below. A direct spawn is still refused by checks/rules.mjs.
-process.env.GIT_CONFIG_NOSYSTEM = '1';
-process.env.GIT_CONFIG_GLOBAL = configFile;
-
+// The machine's environment is already isolated above. A call's own env is the test's choice and is kept, except that
+// it cannot point git back at another config file.
 function withGit(extra = {}) {
-  return { ...process.env, ...extra, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: configFile };
+  return { ...process.env, ...extra, ...vars };
 }
 
 // Throws on a non-zero status, as execFileSync does. stdout comes back as a string.
