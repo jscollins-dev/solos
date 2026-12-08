@@ -1,6 +1,6 @@
 {
   "name": "solos",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "SOLOS: a terminal-first operating system for a one-person business and life, run by people and AI agents through one command.",
   "keywords": [
     "ai-agents",
