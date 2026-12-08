@@ -2,6 +2,10 @@
 
 Each space pins the core version it was checked against (`"core"` in `space.json`), and its CI runs that tag.
 
+## Unreleased
+
+- The hooks' job guardrails apply only in spaces this install connects in `solos-config/spaces.json`. Before, a space that was only checked out, such as a public example with the hooks on for the leak check, refused every owner commit for having no `Job:` trailer, because the example's owner is not you. With no config or no `spaces.json`, every space is still guarded. The secret scan and the AI co-author refusal are unchanged.
+
 ## 0.7.0 (2026-12-08)
 
 - Isolated git is defined once, in `checks/isolated-git.sh` (bash) and `checks/isolated-git.mjs` (Node), and the tests, the demo and CI all use it: `demo/race.sh` sources the first, `test/git.mjs` calls the second, and CI no longer exports its own copy for the whole job, so a leak in either now fails there. Before, `test/git.mjs` shut out the system and global files but not config passed through the environment, so `GIT_CONFIG_PARAMETERS` (which git sets for `git -c ...`), `GIT_CONFIG_COUNT` with its keys, or `GIT_CONFIG` could fail the suite on a machine that had them. `test/isolated-git.test.mjs` runs git under each of those routes and requires the two files to shut out the same things. `checks/rules.mjs` now refuses a demo script that runs git or solos without sourcing the shared file (a hand-written copy does not count), a `test/git.mjs` that does not use it, a second isolation in another test file, and any use of it, or of `GIT_CONFIG_*` isolation, in `cli/` or `hooks/`: the product still reads your git config, and `solos setup` relies on that. The test helper also removes its temp folder when the run ends.
