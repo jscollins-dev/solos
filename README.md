@@ -108,7 +108,7 @@ solos job done B12 "Draft in areas/marketing/newsletter/spring.md"   # goes to t
 | `setup/box.sh` | prepares an Ubuntu server for agents: a Linux user each, SSH keys only, a firewall |
 | `checks/` | `rules.mjs`, the code's own rules, run before the tests |
 | `demo/` | `race.sh`, the claim race; `check-race.sh`, which runs it repeatedly and checks each run |
-| `docs/` | the spec and the security model |
+| `docs/` | the spec, the security model and the software factory design note |
 | `test/` | node:test suites, no dependencies |
 
 ## License
