@@ -52,8 +52,90 @@ team of agents that manage the business, side projects and daily life. Memory, c
 8. **Before retiring today's bots.** Move their instructions, notes, skills and lessons (from AIOS) into SOLOS. Keep the
    protective jobs (monitoring alerts, bookkeeping, bill reminders) running until their replacements are live.
 
+## The factory loop in SOLOS (proposed, not built)
+
+This section maps the Lauren-style factory loop onto SOLOS: what already exists, and what would need adding. Like the
+changes above, it is a proposal. Nothing here is built.
+
+### The loop
+
+1. **Brief.** Before any work, the lead restates three things: GOAL, DONE MEANS and NEVER. Proposal: SOLOS jobs carry
+   these as sections. Jobs already have `## Goal` and `## Done means`; a `## Never` section would sit next to `## Proof`.
+   PR #4 added the job `check` that `solos job done` runs and saves under `## Proof` (see "Proof" in `spec.md`).
+2. **Split.** One owner per file, and no overlapping owned paths across tasks, using SOLOS areas and owned paths. The
+   lead shows the plan to the owner and waits for the owner's go before work starts.
+3. **Swarm.** The VPS runner gives each task to Claude Code in its own git worktree.
+4. **Prove.** The check gate runs the tests, typecheck and a preview with a snapshot, and checks that the diff stays
+   within the task's owned paths. Then `agy` reviews as the independent reviewer. The author never reviews its own work.
+   On a failure, the exact fixes go back to the coder. After 2 failed rounds, the owner is notified.
+5. **Ship.** One small PR per slice goes to the owner's inbox, where the owner can settle it, snooze it or steer it.
+6. **Learn.** When the same issue happens twice, it is enforced with code instead of adding prose to an instructions
+   file. Order of preference:
+   1. A mechanical check that blocks it, such as a lint rule, a test, a type or schema constraint, a git hook or a
+      `solos check` rule, so a repeat fails the gate.
+   2. Only if it can't be checked mechanically: a SOLOS skill with a script.
+   3. Prose in instructions only as a last resort, noted as a candidate to turn into code later.
+
+   Every lesson is recorded with the incident that caused it, and the failed cases are rerun to confirm the new check
+   catches them. A proposed fix is kept only if the pass rate rises. Background routines watch the factory: a weekday
+   friction scan and a Monday waste audit. This is Lauren Tan's "encode lessons in structure" principle.
+
+### Two loops
+
+- **Fast loop:** agents doing tasks (brief, split, swarm, prove, ship).
+- **Slow loop:** routines running in the background (the learning step, the friction scan, the waste audit).
+
+### Trust rules
+
+T is the first-pass gate rate: the share of tasks that pass the check gate and review on the first try, counted over
+the first k tries.
+
+- **Scale:** add parallel work only if T ≥ 0.8 over the last 20 runs and the other slices did not drop.
+- **Shrink:** if T < 0.6, halve parallel work, and fix the codebase, lint and CI before changing prompts.
+- **Lessons:** when the same issue happens twice, prefer a mechanical check, then a skill with a script, then prose
+  (see "Learn"). Keep a proposed check or skill only if the pass rate rises when the failed cases are rerun.
+- **Useful work:** with c = the cost of a bad PR in units of a good PR, more workers only help when T > c / (1 + c).
+  For example, c = 3 needs T > 0.75.
+
+### Role mapping
+
+Every role has one job and one anti-job.
+
+| Role | Who | One job | Never (anti-job) |
+|---|---|---|---|
+| Lead | Grok Bot or Muse | Splits the work and routes it | Never codes |
+| Engineer | Claude Code (Muse Code as fallback) | Does the tasks | Never merges |
+| QA | The check gate plus `agy` | Proves the work | Never reviews its own work |
+| Bot designer | Whoever designs the new team | Designs and changes the agents | Not set yet |
+| Scout (later) | | Reads X | Never posts |
+| Herald (later) | | Drafts release notes | Never sends |
+
+### The ten setup questions
+
+1. What is each agent's one job?
+2. What does it never do?
+3. Who splits the work, and who owns each file?
+4. How does it prove it is done?
+5. Who reviews it? Never the author.
+6. Which actions need the owner's OK (billing, auth, migrations, sending mail)?
+7. What repeats, and how is it enforced? Prefer a mechanical check (lint, test, type or schema constraint, git hook,
+   `solos check` rule), then a SOLOS skill with a script, and prose in instructions only as a last resort.
+8. What runs on a schedule?
+9. What is shared (the vault, the one machine), and who can touch it?
+10. How is the whole factory evaluated? T per week.
+
+### Growth path
+
+1. Start with a lead and one engineer.
+2. Add more engineers and QA.
+3. Add the scout and the herald.
+
+Climb a step only when T ≥ 0.8.
+
 ## Credit
 
-These ideas draw on Lauren Tan's (@poteto) article "Automate Anything with Grok Bot" and on a community write-up of a
-"Grok Bot software factory" inspired by her talk: the brief, split, prove, ship and learn loop, the pass (a separate
-reviewer proves the work), and the trust-rate rules.
+This note draws on Lauren Tan's (@poteto) article "Automate Anything with Grok Bot" and on a community write-up of a
+"Grok Bot software factory" inspired by her public talk: the brief, split, swarm, prove, ship and learn loop, the pass (a
+separate reviewer proves the work), the role roster, and the trust-rate rules and maths. The loop, the roster and the
+maths in that write-up are its author's own framing, not Lauren's own notes. The order for encoding lessons under
+"Learn" is Lauren Tan's "encode lessons in structure" principle.
