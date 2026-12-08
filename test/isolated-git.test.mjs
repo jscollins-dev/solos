@@ -85,6 +85,21 @@ const modes = [
 ];
 const gitVars = env => Object.fromEntries(Object.entries(env).filter(([k]) => /^GIT_/.test(k)).sort(([a], [b]) => a.localeCompare(b)));
 
+// Each file gets a folder of its own, so neither can read the config file the other wrote. Requires the two config files
+// to hold the same text, and the two environments to match once each folder is written as <dir>.
+function both(env, mode, useConfigOnly) {
+  const shDir = fresh('iso-sh');
+  const jsDir = fresh('iso-js');
+  const sh = shellEnv(env, shDir, mode);
+  const js = nodeEnv(env, jsDir, useConfigOnly);
+  const shConfig = path.join(shDir, 'gitconfig');
+  assert.ok(fs.existsSync(shConfig), 'checks/isolated-git.sh wrote no gitconfig');
+  assert.equal(fs.readFileSync(shConfig, 'utf8'), fs.readFileSync(path.join(jsDir, 'gitconfig'), 'utf8'), 'the .sh and the .mjs write different config files');
+  const norm = (e, dir) => Object.fromEntries(Object.entries(gitVars(e)).map(([k, v]) => [k, v.split(dir).join('<dir>')]));
+  assert.deepEqual(norm(sh, shDir), norm(js, jsDir), 'the .sh and the .mjs produce different environments');
+  return { sh, js };
+}
+
 for (const [name, extra] of Object.entries({ ...routes, all: everything })) {
   test(`${name}: unisolated git sees the hostile config`, () => {
     const env = base(extra);
@@ -95,10 +110,7 @@ for (const [name, extra] of Object.entries({ ...routes, all: everything })) {
 
   for (const { mode, useConfigOnly, expected } of modes) {
     test(`${name}: the .sh and the .mjs shut it out (${mode}), and agree`, () => {
-      const dir = fresh('iso');
-      const env = base(extra);
-      const sh = shellEnv(env, dir, mode);
-      const js = nodeEnv(env, dir, useConfigOnly);
+      const { sh, js } = both(base(extra), mode, useConfigOnly);
       for (const [who, e] of [['checks/isolated-git.sh', sh], ['checks/isolated-git.mjs', js]]) {
         const l = list(e);
         assert.equal(l.status, 0, `${who}: ${l.stderr}`);
@@ -106,28 +118,22 @@ for (const [name, extra] of Object.entries({ ...routes, all: everything })) {
         assert.equal(seen(e), '', `${who} left a hostile value visible`);
         assert.equal(rawGit(['init', '-q', fresh('after')], e).status, 0, `${who} left git unable to run`);
       }
-      assert.deepEqual(gitVars(sh), gitVars(js), 'the .sh and the .mjs produce different environments');
     });
   }
 }
 
 test('a stray GIT_CONFIG_KEY_n with no COUNT does not survive either file', () => {
-  const dir = fresh('iso');
   const env = base(stray);
   assert.deepEqual(Object.keys(gitVars(env)).sort(), ['GIT_CONFIG_KEY_7', 'GIT_CONFIG_VALUE_7']);
-  const sh = gitVars(shellEnv(env, dir, 'empty'));
-  const js = gitVars(nodeEnv(env, dir, false));
-  assert.deepEqual(sh, js);
-  assert.deepEqual(Object.keys(js).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM']);
+  const { sh, js } = both(env, 'empty', false);
+  assert.deepEqual(Object.keys(gitVars(sh)).sort(), Object.keys(gitVars(js)).sort());
+  assert.deepEqual(Object.keys(gitVars(js)).sort(), ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM']);
 });
 
 test('identity variables are not config: both files leave them as they were', () => {
-  const dir = fresh('iso');
   const env = base({ GIT_AUTHOR_NAME: 'a', GIT_COMMITTER_EMAIL: 'c@example.com', EMAIL: 'e@example.com' });
-  const sh = shellEnv(env, dir, 'empty');
-  const js = nodeEnv(env, dir, false);
+  const { sh, js } = both(env, 'empty', false);
   for (const e of [sh, js]) assert.deepEqual([e.GIT_AUTHOR_NAME, e.GIT_COMMITTER_EMAIL, e.EMAIL], ['a', 'c@example.com', 'e@example.com']);
-  assert.deepEqual(gitVars(sh), gitVars(js));
 });
 
 test('the .sh refuses a call that does not say which config, instead of reading the caller\'s own arguments', () => {

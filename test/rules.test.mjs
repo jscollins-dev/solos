@@ -28,6 +28,7 @@ test('rules.mjs refuses each planted violation, with a Fix: line for each', () =
     'hooks/pre-commit:2', 'hooks/pre-commit:3',
     'demo/weak-isolation.sh:2', 'demo/weak-isolation.sh:4', 'demo/weak-isolation.sh:6', 'demo/weak-isolation.sh:8', 'demo/weak-isolation.sh:11',
     'test/git.mjs:1', 'test/marker.mjs:2',
+    'test/env-config.mjs:1', 'test/env-config.mjs:2', 'test/env-config.mjs:3', 'test/env-config.mjs:4',
     'test/own-isolation.mjs:1', 'test/own-isolation.mjs:2', 'test/own-isolation.mjs:3', 'test/own-isolation.mjs:4',
     'test/spawns.mjs:2', 'test/spawns.mjs:3', 'test/spawns.mjs:4', 'test/spawns.mjs:6',
   ].sort());

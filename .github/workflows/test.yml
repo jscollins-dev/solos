@@ -14,10 +14,16 @@ jobs:
           # No job-wide git config isolation: test/git.mjs and demo/race.sh isolate themselves, so a leak in either fails here.
           unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
           # The shared definition, with no identity in it, must leave git with no identity (in a subshell outside any repo, so a repo's own identity is not counted).
-          if (. checks/isolated-git.sh "$RUNNER_TEMP" user-config-only && cd "$RUNNER_TEMP" && git var GIT_AUTHOR_IDENT) >/tmp/ident 2>/tmp/ident.err; then
-            echo "isolated git has an identity; the suite must run without one"
-            cat /tmp/ident
-            exit 1
-          fi
+          # The setup runs outside the if, so a failure to source or cd fails the step instead of reading as "no identity".
+          (
+            set -e
+            . checks/isolated-git.sh "$RUNNER_TEMP" user-config-only
+            cd "$RUNNER_TEMP"
+            if git var GIT_AUTHOR_IDENT >/tmp/ident 2>/tmp/ident.err; then
+              echo "isolated git has an identity; the suite must run without one"
+              cat /tmp/ident
+              exit 1
+            fi
+          )
           npm test
       - run: bash demo/check-race.sh 8

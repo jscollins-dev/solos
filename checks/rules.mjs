@@ -224,8 +224,11 @@ for (const dir of ['cli', 'hooks']) {
 
 // 6. Tests isolate git in one way: test/git.mjs calls isolatedEnv from checks/isolated-git.mjs. A test file that sets
 // GIT_CONFIG_NOSYSTEM/SYSTEM/GLOBAL/PARAMETERS itself is a second definition. (GIT_CONFIG_COUNT and its keys are how a test
-// adds config on purpose, as signers.test.mjs does, so they are allowed.) test/isolated-git.test.mjs sets them to prove the
-// isolation holds, and is the one file excused.
+// adds config on purpose, as signers.test.mjs does, so they are allowed in one call's env.) Any GIT_CONFIG variable on
+// process.env is refused: test/git.mjs isolates process.env once, at import, so a later change there reaches every git and
+// solos call after it in that test file. test/isolated-git.test.mjs sets them to prove the isolation holds, and is the one
+// file excused.
+const envFix = 'Fix: pass config a test needs in that call\'s env (git(args, { env: { GIT_CONFIG_COUNT: ... } }), as signers.test.mjs does), never on process.env, which every later git and solos call in the file inherits.';
 const sharedFix = 'Fix: test/git.mjs must import isolatedEnv from ../checks/isolated-git.mjs and use it, and no other test file may set GIT_CONFIG_NOSYSTEM, GIT_CONFIG_SYSTEM, GIT_CONFIG_GLOBAL or GIT_CONFIG_PARAMETERS. One definition of isolated git, shared with demo/, so the copies cannot drift apart.';
 const noComments = text => text.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' ')).replace(/\/\/.*$/gm, m => ' '.repeat(m.length));
 const gitHelper = path.join(root, 'test', 'git.mjs');
@@ -241,6 +244,9 @@ for (const file of codeFiles(path.join(root, 'test'))) {
   for (const m of noComments(text).matchAll(/\bGIT_CONFIG_(?:NOSYSTEM|SYSTEM|GLOBAL|PARAMETERS)\b|\bGIT_CONFIG\b/g)) {
     refuse(rel(file), lineAt(text, m.index), 'sets up its own git config isolation.', sharedFix);
   }
+  noComments(text).split('\n').forEach((line, i) => {
+    if (/\bprocess\.env\b/.test(line) && /GIT_CONFIG/.test(line)) refuse(rel(file), i + 1, 'puts git config on process.env.', envFix);
+  });
 }
 
 if (problems.length) {
