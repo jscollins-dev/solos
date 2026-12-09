@@ -498,3 +498,130 @@ test('a listed relay\'s answer for the owner after an escalation restarts the co
   assert.equal(problems(alpha, base), '');
   w.cleanup();
 });
+
+// Fix round 4. A job's parent is set when it is created and only the owner changes it afterwards; Rule 6 judges
+// parent-holder edits by the job's parent before the commit, and Via: solos commits never delete a job file.
+test('r3 item 1 (a): a holder cannot swap parent via Via: solos to turn a colleague answer into a count reset and pass CI', () => {
+  const { w, alpha, beta, a: t1, b: t2, file, base } = failedTwiceThenAsk('fresh');
+  ok(beta.run(['job', 'answer', t1, 'try checking config', '--no-start']));
+  alpha.git('pull', '-q');
+  ok(alpha.run(['start', t1]));
+  edit(alpha, file(t1), s => s.replace(/^parent: none$/m, `parent: ${t2}`));
+  commit(alpha, `Edit ${t1}: reparent\n\nJob: ${t1}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  ok(alpha.run(['checkpoint', t1, 'try again']));
+  alpha.run(['job', 'done', t1, 'x']);
+  edit(alpha, file(t1), s => s.replace(`parent: ${t2}`, 'parent: none'));
+  commit(alpha, `Edit ${t1}: restore parent\n\nJob: ${t1}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  const p = found(alpha, base);
+  assert.equal(p.length, 2, p.join('\n'));
+  assert.match(p[0], /reparent: changes the parent of .*, which only owner may do once a job is created/);
+  assert.match(p[1], /restore parent: changes the parent of .*, which only owner may do once a job is created/);
+  w.cleanup();
+});
+
+test('r3 item 1 (b): a holder cannot swap parent via Via: solos before failure 3 to divert escalation from owner', () => {
+  const { w, alpha, a: t1, b: t2, file, base } = twoHolders();
+  ok(alpha.run(['job', 'edit', t1, '--check', 'exit 1']));
+  ok(alpha.run(['checkpoint', t1, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', t1, 'x']).json.round, i + 1);
+  edit(alpha, file(t1), s => s.replace(/^parent: none$/m, `parent: ${t2}`));
+  commit(alpha, `Edit ${t1}: divert\n\nJob: ${t1}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  alpha.run(['job', 'done', t1, 'x']);
+  const p = found(alpha, base);
+  assert.equal(p.length, 1, p.join('\n'));
+  assert.match(p[0], /divert: changes the parent of .*, which only owner may do once a job is created/);
+  w.cleanup();
+});
+
+test('r3 item 1 (c): another job\'s holder signing parent onto someone else\'s held job fails both Rule 9 and Rule 6', () => {
+  const { w, alpha, beta, a: t1, b: t2, file, base } = twoHolders();
+  beta.git('pull', '-q');
+  const t1File = file(t1);
+  edit(beta, t1File, s => s.replace(/^parent: none$/m, `parent: ${t2}`));
+  commit(beta, `Edit ${t1}: adopt\n\nJob: ${t1}\nEvent: edited\nExecutor: beta@m2\nVia: solos`);
+  const p = found(beta, base);
+  assert.equal(p.length, 2, p.join('\n'));
+  assert.match(p[0], /adopt: changes the parent of .*, which only owner may do once a job is created/);
+  assert.match(p[1], /adopt: changes .*, which alpha@m1 holds, as beta@m2, who neither holds it nor its parent/);
+  void alpha;
+  w.cleanup();
+});
+
+test('CI refuses reparenting hidden inside a Via: solos delete-and-recreate or a padded move', () => {
+  const { w, alpha, a: t1, b: t2, file, base } = twoHolders();
+  const f = file(t1);
+  ok(alpha.run(['job', 'edit', t1, '--check', 'exit 1'])); ok(alpha.run(['checkpoint', t1, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', t1, 'x']).json.round, i + 1);
+  const text = fs.readFileSync(path.join(alpha.space, f), 'utf8');
+  const start = head(alpha);
+
+  // Two commits, delete then add, so no change has both a before and an after: the recreated job has a new parent and
+  // no gate lines, so the count is gone too. Only the delete gives it away.
+  alpha.git('rm', '-q', f);
+  commit(alpha, `Drop ${t1}\n\nJob: ${t1}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  edit(alpha, f, () => text.replace(/^parent: none$/m, `parent: ${t2}`).split('\n').filter(l => !/\(gate\)/.test(l)).join('\n'));
+  alpha.git('add', f);
+  commit(alpha, `Recreate ${t1}\n\nJob: ${t1}\nEvent: created\nExecutor: alpha@m1\nVia: solos`);
+  ok(alpha.run(['checkpoint', t1, 'more']));
+  assert.equal(alpha.run(['job', 'done', t1, 'x']).json.round, 1); // what the route buys, if CI let it through
+  assert.deepEqual(found(alpha, base), [`Drop ${t1}: deletes job file ${f}; solos never deletes jobs`]);
+
+  // Single-commit move + >50% body growth so git -M emits D + A instead of R.
+  alpha.git('reset', '-q', '--hard', start);
+  const moved = `projects/pad/jobs/${path.basename(f)}`;
+  alpha.git('rm', '-q', f);
+  edit(alpha, moved, () => text.replace(/^parent: none$/m, `parent: ${t2}`).replace(/^project: none$/m, 'project: pad') + '\npad '.repeat(1500) + '\n');
+  alpha.git('add', moved);
+  commit(alpha, `Edit ${t1}: move\n\nJob: ${t1}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  assert.match(problems(alpha, base), /changes the parent of .*, which only owner may do once a job is created/);
+  w.cleanup();
+});
+
+test('the other side: job plan, a large-proof move to done, space prefix, and an owner parent edit all pass CI', () => {
+  const { w, owner, alpha, beta, a, b, base } = twoHolders();
+  // 1. job plan creates children with a parent; a child with a failing check escalates to the parent's holder who answers.
+  owner.git('pull', '-q');
+  edit(owner, 'areas/development/pipelines/flow/README.md', () => '---\ntitle: Flow\nsteps:\n  - { id: build, title: Build, check: "exit 1" }\n---\n');
+  owner.git('add', '-A'); commit(owner, 'Add flow pipeline'); owner.git('push', '-q');
+  const p1 = ok(owner.run(['job', 'new', '--area', 'development', '--pipeline', 'flow', 'Parent flow'])).id;
+  alpha.git('pull', '-q');
+  ok(alpha.run(['start', p1]));
+  const [c1] = ok(alpha.run(['job', 'plan', p1])).planned;
+  beta.git('pull', '-q');
+  ok(beta.run(['start', c1.id])); ok(beta.run(['checkpoint', c1.id, 'try']));
+  for (let i = 0; i < 2; i++) assert.equal(beta.run(['job', 'done', c1.id, 'x']).json.round, i + 1);
+  const esc = beta.run(['job', 'done', c1.id, 'x']).json;
+  assert.equal(esc.escalated, true); assert.equal(esc.waiting_on, 'alpha@m1');
+  alpha.git('pull', '-q');
+  ok(alpha.run(['job', 'answer', c1.id, 'Keep going', '--no-start']));
+  beta.git('pull', '-q');
+  ok(beta.run(['start', c1.id])); ok(beta.run(['checkpoint', c1.id, 'again']));
+  assert.equal(beta.run(['job', 'done', c1.id, 'x']).json.round, 1);
+
+  // 2. Owner changes check to a large-output passing command; moving to jobs/done/ with >50% growth still passes CI.
+  owner.git('pull', '-q');
+  ok(owner.run(['job', 'edit', c1.id, '--check', 'node -e "process.stdout.write(\'ok\\n\'.repeat(4000))"']));
+  beta.git('pull', '-q');
+  assert.equal(ok(beta.run(['job', 'done', c1.id, 'done'])).status, 'done');
+  assert.equal(problems(beta, base), '');
+
+  // 3. Owner changes parent directly in a signed commit, and rewrites parent ids via solos space prefix.
+  owner.git('pull', '-q');
+  const free = ok(owner.run(['job', 'new', '--area', 'development', 'Reparented by owner'])).id;
+  const freeFile = owner.git('ls-files', `*${free}-*.md`);
+  edit(owner, freeFile, s => s.replace(/^parent: none$/m, `parent: ${p1}`));
+  commit(owner, `Owner sets parent on ${free}`);
+  owner.git('push', '-q');
+  alpha.git('pull', '-q'); beta.git('pull', '-q');
+  ok(alpha.run(['checkpoint', a, 'pause'])); ok(alpha.run(['end', a]));
+  ok(alpha.run(['checkpoint', p1, 'pause'])); ok(alpha.run(['end', p1]));
+  ok(beta.run(['checkpoint', b, 'pause'])); ok(beta.run(['end', b]));
+  owner.git('pull', '-q');
+  assert.equal(problems(owner, base), '');
+  const beforePrefix = head(owner);
+  ok(owner.run(['space', 'prefix', 'test', 'TK']));
+  const renamedChild = ok(owner.run(['job', 'show', `TK${c1.id.slice(1)}`])).job;
+  assert.equal(renamedChild.parent, `TK${p1.slice(1)}`);
+  assert.equal(problems(owner, beforePrefix), '');
+  w.cleanup();
+});
