@@ -34,17 +34,21 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
-- A commit marked `Via: solos` touches only job files, never deletes one, and changes a job's frontmatter only if its
-  signer holds that job, holds its parent (an orchestrator) as it stood before the commit, or as created for a new job,
-  or is claiming a job nobody held. `Via: solos` can be typed by hand; this rule bounds what a forged one can do, and
-  the signature still says who made it.
+- A commit marked `Via: solos` is judged against one allowlist, keyed by its `Event:` (`cli/lib/allowlist.mjs`; spec:
+  "The allowlist"). The entry for the event says which files it may add (only a new job, with the next id from
+  `.solos/next-id`, never an id that existed) or move (never out of a `jobs/` folder, never to another name), which
+  frontmatter fields it may change and to what, and which history lines it may add, in its signer's name. Anything the
+  entry does not allow is refused, an unknown or missing event is refused, and nothing deletes a job file. On top of
+  that the signer must hold the job, hold its parent (an orchestrator) as it stood before the commit, or be claiming
+  a job nobody held. `Via: solos` can be typed by hand; the list bounds a forged one to what the real command for that
+  event does, and the signature still says who made it. The owner is exempt.
 - An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
   their answer.
 - A job's gate lines (`gate`, `answer`, `returned` and `reopened` in its history) are never removed or reordered. A
-  `gate` line is added only by a failed `job done` from the job's holder, a `returned` line only by `job return` from
-  the job's reviewer (not its holder), and a `reopened` line only by the owner. So a holder cannot reset its own failure
+  `gate` line is added only from the job's holder, a `returned` line only from the job's reviewer (not its holder), and
+  a `reopened` line only by the owner; the allowlist says which event may add which. So a holder cannot reset its own failure
   count by editing the job. The count restarts only on an `answer`, `returned` or `reopened` line written by the job's
   supervisor or by the owner, either directly or through a listed relay speaking for the owner (spec: "The gate"). CI
   refuses such a line in a name other than its signer's, and a `relayed from` line that is not a relay's answer, so

@@ -10,21 +10,25 @@
 //      merge commits are exempt;
 //   4. allowed_signers, executors.json and space.json change only in commits signed by the owner;
 //   5. a hand commit does not add, delete or move job files, change their frontmatter, or change .solos/next-id;
-//   6. a commit made through solos (Via: solos) touches only job files and .solos/next-id, never deletes a job file,
-//      and changes a job's frontmatter only if its signer held that job, holds its parent (as it stood before the
-//      commit, or as created for a new job), or is claiming a job nobody held;
+//   6. a commit made through solos (Via: solos) is judged against the allowlist (cli/lib/allowlist.mjs): its Event: must be
+//      listed and not owner-only, and the commit changes only what that event's entry allows: which files it adds (a new
+//      job, with the next id from .solos/next-id, never one that existed before) or moves, which frontmatter keys it
+//      changes and to what, which history lines it adds, in its signer's name. Nothing is ever deleted. On top of that
+//      a job's frontmatter changes only if its signer held that job, holds its parent (as it stood before the commit,
+//      or as created for a new job), or is claiming a job nobody held;
 //   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
 //      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
 //   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
 //      for the owner, and never by the job's holder; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
 //      only by such an answer, or once its history has an answer after its last question (solos resume).
-//   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and are
-//      added only by the command that writes them from someone allowed to run it; once a job is created, only the
-//      owner changes its parent, and once it has a check, only the owner changes or clears it; a returned line only
-//      from a job in review; and a non-owner never makes its own signer the one its job waits on, or its reviewer.
-//      An answer by a job's holder is refused. Each added gate line names its signer, and says `relayed from` only
-//      in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
-// Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
+//   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and a
+//      holder's gate line and a reviewer's returned line are the only ones added (which event may add a line is the
+//      allowlist's); once a job is created, only the owner changes its parent, and once it has a check, only the owner
+//      changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer the
+//      one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
+//      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
+// Via: solos can be typed by hand, so 6 bounds what a forged one can do: it may do only what the real command for that
+// event does. The signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +38,7 @@ import { parse } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
 import { GATE_LINE, HISTORY_LINE, RELAYED } from './proof.mjs';
+import { ALLOWLIST, valueAllowed, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -115,13 +120,11 @@ export function checkCommits(space, range) {
         if (j >= 0) { changes[i] = { st: 'R', from: d.from, to: changes[j].to }; changes.splice(j, 1); if (j < i) i--; }
       }
 
-      for (const c of changes) {
+      // The people rules (3 to 9), for one change. The allowlist (below) then judges what the change is, once these find nothing.
+      const judge = c => {
         const isJob = isJobPath(space, c.from) || isJobPath(space, c.to);
-        if (!isJob && c.to !== NEXT_ID) {
-          if (viaSolos) add(`says Via: solos but changes ${c.to}, which solos never commits`);
-          continue;
-        }
-        if (c.to === NEXT_ID) { if (!viaSolos) add(`changes ${NEXT_ID} by hand; \`solos job new\` allocates ids`); continue; }
+        if (!isJob && c.to !== NEXT_ID) { if (viaSolos) add(`says Via: solos but changes ${c.to}, which solos never commits`); return; }
+        if (c.to === NEXT_ID) { if (!viaSolos) add(`changes ${NEXT_ID} by hand; \`solos job new\` allocates ids`); return; }
 
         const before = c.st === 'A' ? null : front(`${parent}:${c.from}`);
         const after = c.st === 'D' ? null : front(`${sha}:${c.to}`);
@@ -152,8 +155,8 @@ export function checkCommits(space, range) {
           if (who !== principal) add(`adds a ${kind} line to ${c.to} in the name of ${who || 'nobody'}, but ${principal} signed it`);
           if (RELAYED.test(text) && !relayOk) add(`adds a line to ${c.to} that says it is relayed, but the commit is not a relayed answer by a relay in space.json`);
           const fine = kind === 'answer' ? true // Rule 8 judges answers
-            : kind === 'gate' ? viaSolos && ['gate-failed', 'escalated'].includes(t.event) && holds
-            : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.status === 'review' && before?.review === principal && !holds : false;
+            : kind === 'gate' ? viaSolos && holds // which event may add it is the allowlist's
+            : kind === 'returned' ? viaSolos && before?.status === 'review' && before?.review === principal && !holds : false;
           if (!fine) add(`adds a ${kind} line to ${c.to} that only ${kind === 'gate' ? 'a failed solos job done by its holder' : kind === 'returned' ? 'solos job return by its reviewer' : `${space.owner}'s solos job reopen`} writes`);
         }
         // Rule 9, the parent and the check: a job's parent is set when it is created and only the owner changes it
@@ -174,11 +177,10 @@ export function checkCommits(space, range) {
           else if (c.st === 'D') add(`deletes job file ${c.from} by hand`);
           else if (c.st === 'R') add(`moves job file ${c.from} by hand`);
           else if (!same) add(`changes the frontmatter of ${c.to} by hand`);
-          continue;
+          return;
         }
-        // Rule 6: through solos, jobs are never deleted, and frontmatter changes need a reason the signer may make them.
-        if (c.st === 'D') add(`deletes job file ${c.from}; solos never deletes jobs`);
-        if (same) continue;
+        // Rule 6: through solos, a frontmatter change needs a reason the signer may make it.
+        if (same) return;
         const was = holderOf(before);
         const parentId = (before || after)?.parent; // an existing job's parent as it stood before; a new job's as created
         const supervisor = parentId && parentId !== 'none' ? claimHolder(root, sha, space.prefix, parentId) : null;
@@ -187,11 +189,88 @@ export function checkCommits(space, range) {
           const changed = Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]));
           const extra = changed.filter(k => !ANSWER_FIELDS.includes(k));
           if (extra.length) add(`relays an answer but also changes ${extra.join(', ')} of ${c.to}`);
-          continue;
+          return;
         }
         if (!(was === principal || supervisor === principal || claimingFree))
           add(`changes ${c.to}${was ? `, which ${was} holds,` : ''} as ${principal}, who neither holds it nor its parent`);
+      };
+
+      // Rule 6, the allowlist: what the commit's event may change (cli/lib/allowlist.mjs). The people rules above come
+      // first and name who may not; this names what the event may not do, and refuses an event it does not list.
+      const ev = `Event: ${t.event}`;
+      let listed = null; let refusedEvent = null; // refusedEvent is reported when nothing else is wrong with the commit
+      if (viaSolos) {
+        const e = Object.hasOwn(ALLOWLIST, t.event) ? ALLOWLIST[t.event] : null;
+        if (!e) refusedEvent = `says Via: solos with ${t.event ? ev : 'no Event:'}, which is not in the allowlist; solos writes only the events it lists`;
+        else if (e.owner) refusedEvent = `says Via: solos with ${ev}, which only ${space.owner}'s solos writes (signed by ${principal})`;
+        else listed = e;
       }
+      const start = problems.length;
+      const idOf = p => path.basename(p).match(new RegExp(`^${space.prefix}\\d+`))?.[0];
+      // History lines are the timestamped lines from `## Checkpoints` on, where solos appends them.
+      const histOf = text => { const i = (text || '').search(/^## Checkpoints[ \t]*$/m); return i < 0 ? [] : text.slice(i).split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l)); };
+      const sub = d => (['done', 'dropped'].includes(path.basename(d)) ? path.basename(d) : '');
+      const checkListed = c => {
+        if (c.to === NEXT_ID) return listed.nextId ? undefined : add(`changes ${NEXT_ID}, which ${ev} may not`);
+        if (c.st === 'D') return add(`deletes job file ${c.from}; solos never deletes jobs`);
+        if (c.st === 'C') return add(`copies job file ${c.from} to ${c.to}; solos never does`);
+        const before = c.st === 'A' ? null : front(`${parent}:${c.from}`);
+        const after = front(`${sha}:${c.to}`);
+        const beforeText = c.st === 'A' ? '' : show(`${parent}:${c.from}`);
+        const afterText = show(`${sha}:${c.to}`);
+        if (c.st === 'A') { // a new job
+          if (!listed.add) return add(`adds job file ${c.to}, which ${ev} may not; only a new job is added, by created or planned`);
+          if (after?.id !== idOf(c.to)) add(`adds ${c.to} with id ${after?.id}, not the id in its name`);
+          for (const [k, spec] of Object.entries(listed.add))
+            if (!valueAllowed(spec, after?.[k], principal)) add(`adds ${c.to} with ${k} ${after?.[k]}; ${ev} adds a job with ${k} ${describeSpec(spec)}`);
+          if (histOf(afterText).length) add(`adds ${c.to} with history lines already in it`);
+          return;
+        }
+        if (idOf(c.to) !== t.job) add(`changes ${c.to}, but the Job: trailer names ${t.job || 'no job'}; ${ev} changes that job only`);
+        if (c.st === 'R') {
+          const [df, dt] = [path.dirname(c.from), path.dirname(c.to)];
+          const top = d => (sub(d) ? path.dirname(d) : d);
+          const fits = isJobPath(space, c.from) && isJobPath(space, c.to) && path.basename(c.from) === path.basename(c.to)
+            && (listed.move === 'state' ? top(df) === top(dt) && sub(dt) === ({ done: 'done', dropped: 'dropped' }[after?.status] || '')
+              : listed.move === 'folder' && sub(df) === sub(dt));
+          if (!fits) add(`moves job file ${c.from} to ${c.to}, which ${ev} may not${listed.move ? ` (it may only move a job file ${listed.move === 'state' ? 'to or from its done/ or dropped/ folder' : 'to another jobs/ folder, keeping its name'})` : ''}`);
+        }
+        for (const k of Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]))) {
+          const spec = listed.fields?.[k];
+          if (spec === undefined) add(`changes ${k} of ${c.to}, which ${ev} may not`);
+          else if (!valueAllowed(spec, after?.[k], principal)) add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${describeSpec(spec)} only`);
+        }
+        const was = histOf(beforeText); const now = histOf(afterText);
+        if (was.some((l, i) => now[i] !== l)) add(`changes earlier history lines of ${c.to}`);
+        else for (const l of now.slice(was.length)) {
+          const [, who = null, kind = null] = l.match(HISTORY_LINE) || [];
+          if (!lineAllowed(listed, kind)) add(`adds a ${kind ? `(${kind})` : 'checkpoint'} line to ${c.to}, which ${ev} may not`);
+          else if (who !== principal) add(`adds a line to ${c.to} in the name of ${who || 'nobody'}, but ${principal} signed it`);
+        }
+      };
+      // New jobs take their ids from .solos/next-id, which the same commit moves on, and never reuse an id.
+      const checkNewIds = () => {
+        const adds = changes.filter(c => c.st === 'A' && isJobPath(space, c.to));
+        if (!listed.nextId || !(adds.length || changes.some(c => c.to === NEXT_ID))) return;
+        const num = p => Number(idOf(p).slice(space.prefix.length));
+        const stored = show(`${parent}:${NEXT_ID}`);
+        const was = /^\d+$/.test(stored || '') ? Number(stored)
+          : Math.max(0, ...(parent ? git(root, ['ls-tree', '-r', '--name-only', parent]).split('\n') : []).filter(f => isJobPath(space, f)).map(num)) + 1;
+        const now = show(`${sha}:${NEXT_ID}`);
+        if (Number(now) !== was + adds.length) add(`moves ${NEXT_ID} to ${now ?? 'nothing'} while adding ${adds.length} job(s) from ${was}; ${ev} moves it on by the jobs it adds`);
+        else if (adds.map(c => num(c.to)).sort((a, b) => a - b).some((n, i) => n !== was + i))
+          add(`adds ${adds.map(c => idOf(c.to)).join(', ')}, but ${NEXT_ID} says the next id is ${space.prefix}${was}`);
+        for (const c of adds)
+          if (parent && git(root, ['log', '-1', '--format=%H', parent, '--', `:(glob)**/${idOf(c.to)}.md`, `:(glob)**/${idOf(c.to)}-*.md`], { allowFail: true }))
+            add(`adds job file ${c.to}, but ${idOf(c.to)} already existed earlier in this space's history`);
+      };
+      for (const c of changes) {
+        const before = problems.length;
+        judge(c);
+        if (listed && problems.length === before) checkListed(c);
+      }
+      if (listed) checkNewIds();
+      if (refusedEvent && problems.length === start) add(refusedEvent);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
