@@ -34,9 +34,10 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
-- A commit marked `Via: solos` touches only job files, and changes a job's frontmatter only if its signer holds that
-  job, holds its parent (an orchestrator), or is claiming a job nobody held. `Via: solos` can be typed by hand; this
-  rule bounds what a forged one can do, and the signature still says who made it.
+- A commit marked `Via: solos` touches only job files, never deletes one, and changes a job's frontmatter only if its
+  signer holds that job, holds its parent (an orchestrator) as it stood before the commit, or as created for a new job,
+  or is claiming a job nobody held. `Via: solos` can be typed by hand; this rule bounds what a forged one can do, and
+  the signature still says who made it.
 - An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
@@ -48,9 +49,10 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   supervisor or by the owner, either directly or through a listed relay speaking for the owner (spec: "The gate"). CI
   refuses such a line in a name other than its signer's, and a `relayed from` line that is not a relay's answer, so
   nobody writes one as the supervisor or the owner. The CLI refuses a holder that waits on itself or answers its own job, and CI refuses
-  the same by hand, so the holder's own route is closed on both sides. A job is never reviewed by its holder. Once a job
-  has a check, only the owner changes or clears it; a holder may add one to a job that has none. `job approve` still
-  does not read the proof.
+  the same by hand, so the holder's own route is closed on both sides. A job is never reviewed by its holder. A job's
+  `parent` is set when the job is created and only the owner changes it afterwards, so an agent cannot swap its
+  supervisor; once a job has a check, only the owner changes or clears it; a holder may add one to a job that has none.
+  `job approve` still does not read the proof.
 - A force push fails the run: history should never be rewritten.
 
 ## Keys and access
