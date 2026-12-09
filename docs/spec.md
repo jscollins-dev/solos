@@ -188,7 +188,7 @@ Each saved stream is cut at 32,000 characters. Before it is written, text that m
 
 The third failure in a row does not go back to the holder: the job becomes `waiting`, `waiting_on` its supervisor (the holder of its parent when that is not the owner or the executor itself, otherwise the owner), reserved for the holder as `ask` does, with the history line `(gate): escalated: check failed (exit N) 3 times, <who> decides`, the event `escalated` and a `For:` trailer naming the supervisor. The agent is told to stop. `solos inbox --for <who>` lists it as a job waiting on them, and their `job answer` starts the holder again.
 
-The count is read from the job's own `(gate)` history lines, so no field holds it and it follows the job when it is handed to another executor. It starts again at 0 after an escalation, a `job answer`, a `job return` or a `job reopen`: failures are counted since the latest of those. Each fix is a failure 1 or 2 again after any of them.
+The count is read from the job's own `(gate)` history lines, so no field holds it and it follows the job when it is handed to another executor. It starts again at 0 only after a `job answer`, a `job return` or a `job reopen`: failures are counted since the latest of those, and after any of them the next failure is failure 1. An escalation alone does not end the count, so a supervisor who moves the job on without answering (`job edit --status in-progress`) gets it straight back on the next failure.
 
 The owner is not stopped: the owner's `job done` on a failing check saves the failed proof, prints that the check failed, and finishes the job as for a passing one (`check.exit` in `--json` shows it). A job with no check, or a job file older than `check`, has no gate.
 

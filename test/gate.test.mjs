@@ -77,6 +77,11 @@ test('the count starts again after the owner answers, and after the owner return
   assert.equal(again.json.round, 1, 'the first failure after an answer is failure 1'); assert.equal(again.json.escalated, false);
   assert.equal(a.run(['job', 'done', id, 'x']).json.round, 2);
   assert.equal(a.run(['job', 'done', id, 'x']).json.escalated, true);
+  // Without an answer, a supervisor who just moves the job on gets it straight back on the next failure.
+  o.git('pull', '-q', '--rebase');
+  ok(o.run(['job', 'edit', id, '--status', 'in-progress']));
+  a.git('pull', '-q', '--rebase');
+  assert.equal(a.run(['job', 'done', id, 'x']).json.escalated, true);
 
   // Return: a review job whose check fails is stopped the same way, and a return starts the count again.
   const rid = ok(a.run(['job', 'new', '--area', 'development', 'Reviewed', '--start', '--review', '--check', 'true'])).id;
@@ -98,7 +103,7 @@ test('gateFailures counts only anchored gate lines since a line that ends a roun
   const g = (k, t) => `- 2026-12-05 10:00 alpha@m1 (${k}): ${t}`;
   assert.equal(gateFailures(''), 0);
   assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed')].join('\n')), 2);
-  assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'escalated: x'), g('gate', 'check failed')].join('\n')), 1);
+  assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed'), g('gate', 'escalated: x')].join('\n')), 3);
   for (const k of ['answer', 'returned', 'reopened']) assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g(k, 'x'), g('gate', 'c')].join('\n')), 1, k);
   // A checkpoint, a note or a proof line that merely contains the words is not a failure.
   assert.equal(gateFailures([g('note', '(gate): check failed'), '- 2026-12-05 10:00 alpha@m1: (gate): x', '  - 2026-12-05 10:00 a (gate): x'].join('\n')), 0);
