@@ -564,7 +564,10 @@ test('CI refuses reparenting hidden inside a Via: solos delete-and-recreate or a
   commit(alpha, `Recreate ${t1}\n\nJob: ${t1}\nEvent: created\nExecutor: alpha@m1\nVia: solos`);
   ok(alpha.run(['checkpoint', t1, 'more']));
   assert.equal(alpha.run(['job', 'done', t1, 'x']).json.round, 1); // what the route buys, if CI let it through
-  assert.deepEqual(found(alpha, base), [`Drop ${t1}: deletes job file ${f}; solos never deletes jobs`]);
+  // The delete gives it away, and so does the add: the allowlist refuses a new job that is not the next id, or whose id existed.
+  const hidden = found(alpha, base);
+  assert.equal(hidden[0], `Drop ${t1}: deletes job file ${f}; solos never deletes jobs`);
+  assert.match(hidden.slice(1).join('\n'), new RegExp(`^Recreate ${t1}: adds job file .*, but ${t1} already existed earlier in this space's history$`, 'm'));
 
   // Single-commit move + >50% body growth so git -M emits D + A instead of R.
   alpha.git('reset', '-q', '--hard', start);

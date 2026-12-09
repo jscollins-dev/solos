@@ -34,17 +34,30 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
-- A commit marked `Via: solos` touches only job files, never deletes one, and changes a job's frontmatter only if its
-  signer holds that job, holds its parent (an orchestrator) as it stood before the commit, or as created for a new job,
-  or is claiming a job nobody held. `Via: solos` can be typed by hand; this rule bounds what a forged one can do, and
-  the signature still says who made it.
+- A merge commit by anyone but the owner may not say `Via: solos`, nor leave a job file, `.solos/next-id`,
+  `allowed_signers`, `executors.json` or `space.json` otherwise than its parents give it. Nor may it join two lines that
+  each changed any of those, or a pipeline file, since they split: the commits it brings in were checked without the
+  other side's changes.
+- A commit marked `Via: solos` is judged against one allowlist, keyed by its `Event:` (`cli/lib/allowlist.mjs`; spec:
+  "The allowlist"). The entry for the event says which files it may add (only a new job, with the next id from
+  `.solos/next-id`, never an id that existed) or move (never out of a `jobs/` folder, never to another name), which
+  frontmatter fields it may change and to what, and which history lines it may add, in its signer's name. Anything the
+  entry does not allow is refused, an unknown or missing event is refused, and nothing deletes a job file. The entry
+  also holds the command's preconditions: who may write the event (holder, reviewer, the one waited on), from which
+  status, and what the command checks first, so `done` applies only where `review` is `none`, `approved` only from the
+  reviewer on a job in review, and only the owner turns review off. A job added by `planned` must match its pipeline
+  step (gate, review, check, dependencies), and a failed check adds exactly one `(gate)` line. On top of
+  that the signer must hold the job, hold its parent (an orchestrator) as it stood before the commit, or be claiming
+  a job nobody held. `Via: solos` can be typed by hand; the list holds a forged one to the fields, lines, moves and
+  preconditions of that event, which is not proof that the command ran (see Limits), and the signature still says who
+  made it. The owner is exempt.
 - An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
   their answer.
 - A job's gate lines (`gate`, `answer`, `returned` and `reopened` in its history) are never removed or reordered. A
-  `gate` line is added only by a failed `job done` from the job's holder, a `returned` line only by `job return` from
-  the job's reviewer (not its holder), and a `reopened` line only by the owner. So a holder cannot reset its own failure
+  `gate` line is added only from the job's holder, a `returned` line only from the job's reviewer (not its holder), and
+  a `reopened` line only by the owner; the allowlist says which event may add which. So a holder cannot reset its own failure
   count by editing the job. The count restarts only on an `answer`, `returned` or `reopened` line written by the job's
   supervisor or by the owner, either directly or through a listed relay speaking for the owner (spec: "The gate"). CI
   refuses such a line in a name other than its signer's, and a `relayed from` line that is not a relay's answer, so
@@ -83,6 +96,17 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   executor's `job done` (twice back to the holder, the third time to the job's supervisor); the owner is not stopped, and
   the failed proof is saved. The environment is inherited, so a test can use its usual
   credentials, and the environment itself is not copied into the job.
+- CI does not re-run a job's check, so it cannot tell a forged passing `done` (or `review`) from a real one: a holder
+  that writes the same change by hand skips the check. Review narrows this, since only the reviewer approves a job that
+  has review set, but it does nothing for a job without it.
+- Pipeline files are not the owner's files. Anyone who may commit can edit a step's `gate` or `check` by hand, or point
+  a job they hold at another pipeline, and `job plan` then makes the children from that. CI compares each child with the
+  pipeline as it was committed, not with the one the owner meant, so a gate can be removed this way.
+- CI judges one pushed range. A commit it refused stays in the history, and later pushes are checked against the
+  `allowed_signers` that is there by then. So a failed run that names `allowed_signers`, `executors.json` or
+  `space.json` means the owner must put the file back before trusting anything after it.
+- A hand commit's claim (rule 3) is read from the tree it was made on. Merged from a branch made before the job
+  changed hands, a commit that touches no job file still passes.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.
 - The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to

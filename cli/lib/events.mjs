@@ -4,6 +4,9 @@ const TITLES = { created: 'Create', claimed: 'Start', checkpoint: 'Checkpoint', 
   approved: 'Approve', returned: 'Return', dropped: 'Drop', reopened: 'Reopen', planned: 'Plan', 'gate-failed': 'Check failed', escalated: 'Escalate', frozen: 'Freeze', unfrozen: 'Unfreeze',
   space: 'Create space', prefix: 'Change job prefix', spaces: '' };
 
+// Every event name solos writes. CI keys its allowlist by these (cli/lib/allowlist.mjs).
+export const EVENTS = Object.keys(TITLES);
+
 // for: who has to act next (an executor, or the owner's name), so agents polling git can find what is theirs.
 // relayedFor: the owner, when a relay executor records the owner's answer (Relayed-for: trailer).
 export function message(event, { id, area, space, executor, session = 'none', for: forWho = null, relayedFor = null }, text = '') {
