@@ -55,7 +55,7 @@ export async function run(ctx) {
       // The supervisor is not named here: the CLI lets only the holder or the owner edit a job, so it is the owner's.
       if ('check' in f && d.check && d.check !== 'none' && f.check !== d.check) space.assertOwner(exec, 'change or clear a check that is set');
       if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
-      // A holder cannot make itself the one the job waits on: its own answer would restart the gate's count.
+      // A holder cannot make itself the one the job waits on: it would answer its own question.
       if ('waiting-on' in f && !space.isOwner(exec) && f['waiting-on'] === exec)
         refuse(`${exec} cannot make itself what ${d.id} waits on.`, `Wait on ${space.owner}: solos job edit ${d.id} --status waiting --waiting-on ${space.owner}.`);
       const changed = [];

@@ -33,8 +33,9 @@ export async function run(ctx) {
         if (!['waiting', 'blocked'].includes(d.status) || !isFor(space, d.waiting_on, space.owner))
           refuse(`${id} is not waiting on ${space.owner}${d.waiting_on && d.waiting_on !== 'none' ? ` (it waits on ${d.waiting_on})` : ''}.`, 'A relay records only answers to questions put to the owner.');
       } else assertDecider(space, exec, d.waiting_on, 'answer it'); // after the pull, so a stale checkout still sees the job
-      // A holder never answers its own job: that answer would restart the gate's count (spec: "The gate"). A relay
-      // records the owner's words, which the owner's count honours, so a relayed answer is not refused here.
+      // A holder never answers its own job: a question it answers itself was never put to anyone. A relay records the
+      // owner's words, so a relayed answer is not refused here. (The gate's count restarts only for the supervisor or
+      // the owner, spec: "The gate".)
       if (!relayed && !space.isOwner(exec) && job.heldBy(exec)) refuse(`${exec} holds ${id}, so it cannot answer it.`, `${space.owner} answers it: solos job answer ${id} "<answer>".`);
       if (model) job.set('model', model);
       job.append(exec, 'answer', relayed ? `relayed from ${relayed}: ${text}` : text).touch();

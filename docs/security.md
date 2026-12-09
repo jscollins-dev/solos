@@ -44,9 +44,10 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A job's gate lines (`gate`, `answer`, `returned` and `reopened` in its history) are never removed or reordered. A
   `gate` line is added only by a failed `job done` from the job's holder, a `returned` line only by `job return` from
   the job's reviewer (not its holder), and a `reopened` line only by the owner. So a holder cannot reset its own failure
-  count by editing the job. The count restarts on an `answer`, `returned` or `reopened` line only when someone other than
-  the agent it counts writes it, and not when that someone has written on the job since the last restart; the owner's
-  always count (spec: "The gate"). The CLI refuses a holder that waits on itself or answers its own job, and CI refuses
+  count by editing the job. The count restarts only on an `answer`, `returned` or `reopened` line written by the job's
+  supervisor or by the owner, either directly or through a listed relay speaking for the owner (spec: "The gate"). CI
+  refuses such a line in a name other than its signer's, and a `relayed from` line that is not a relay's answer, so
+  nobody writes one as the supervisor or the owner. The CLI refuses a holder that waits on itself or answers its own job, and CI refuses
   the same by hand, so the holder's own route is closed on both sides. A job is never reviewed by its holder. Once a job
   has a check, only the owner changes or clears it; a holder may add one to a job that has none. `job approve` still
   does not read the proof.

@@ -118,8 +118,8 @@ export function checkCommits(space, range) {
         // Rule 8: answers come from whoever was asked; a job waiting on someone does not move on without one.
         const beforeText = c.st === 'A' ? '' : show(`${parent}:${c.from}`);
         const afterText = c.st === 'D' ? '' : show(`${sha}:${c.to}`);
-        // A holder never answers its own job (Rule 9 says why): the answer would restart the gate's count. A relayed
-        // answer is the owner's words, recorded by a relay the owner lists, so the holder rule does not apply to it.
+        // A holder never answers its own job: a question it answers itself was never put to anyone. (Its answer would
+        // not restart the gate's count either; only the supervisor's or the owner's do.) A relayed answer is the owner's words, recorded by a relay the owner lists, so the holder rule does not apply to it.
         const answerer = viaSolos && t.event === 'answered' && (relayOk || (before?.waiting_on === principal && holderOf(before) !== principal));
         if (historyLines(afterText, 'answer').length > historyLines(beforeText, 'answer').length && !answerer)
           add(`adds an answer to ${c.to}, but only ${before?.waiting_on && before.waiting_on !== 'none' ? before.waiting_on : space.owner} (or a relay for ${space.owner}) answers it`);
@@ -148,8 +148,8 @@ export function checkCommits(space, range) {
         // Rule 9, the check: once a job has one, only the owner changes or clears it.
         if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
           add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
-        // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer. Either
-        // would let it answer or return its own job, and so restart its own gate count.
+        // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer, so it never
+        // answers or returns its own job. The count does not rely on these: it restarts only for the supervisor or the owner.
         if (after && after.waiting_on === principal && before?.waiting_on !== principal)
           add(`makes ${c.to} wait on ${principal}, its own signer`);
         if (after && after.review === principal && before?.review !== principal)
