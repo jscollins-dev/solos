@@ -10,13 +10,20 @@
 //      merge commits are exempt;
 //   4. allowed_signers, executors.json and space.json change only in commits signed by the owner;
 //   5. a hand commit does not add, delete or move job files, change their frontmatter, or change .solos/next-id;
-//   6. a commit made through solos (Via: solos) touches only job files and .solos/next-id, and changes a job's
-//      frontmatter only if its signer held that job, holds its parent, or is claiming a job nobody held;
+//   6. a commit made through solos (Via: solos) touches only job files and .solos/next-id, never deletes a job file,
+//      and changes a job's frontmatter only if its signer held that job, holds its parent (as it stood before the
+//      commit, or as created for a new job), or is claiming a job nobody held;
 //   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
 //      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
 //   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
-//      for the owner; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
+//      for the owner, and never by the job's holder; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
 //      only by such an answer, or once its history has an answer after its last question (solos resume).
+//   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and are
+//      added only by the command that writes them from someone allowed to run it; once a job is created, only the
+//      owner changes its parent, and once it has a check, only the owner changes or clears it; a returned line only
+//      from a job in review; and a non-owner never makes its own signer the one its job waits on, or its reviewer.
+//      An answer by a job's holder is refused. Each added gate line names its signer, and says `relayed from` only
+//      in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +33,7 @@ import { parseTrailers } from './events.mjs';
 import { parse } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
+import { GATE_LINE, HISTORY_LINE, RELAYED } from './proof.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -98,6 +106,15 @@ export function checkCommits(space, range) {
       else if (touched.includes('allowed_signers')) trusted = show(`${sha}:allowed_signers`) || '';
       if (owner || merge) continue;
 
+      // A move that also rewrites most of the body (such as a large Proof on job done) falls below git -M's threshold and
+      // shows up as D + A of the same job id; pair them back into R so before and after stay together.
+      const jobId = p => isJobPath(space, p) ? path.basename(p).match(/^[A-Z]+\d+/)?.[0] : null;
+      for (let i = 0; i < changes.length; i++) {
+        const d = changes[i]; const id = d.st === 'D' && jobId(d.from);
+        const j = id ? changes.findIndex(a => a.st === 'A' && jobId(a.to) === id) : -1;
+        if (j >= 0) { changes[i] = { st: 'R', from: d.from, to: changes[j].to }; changes.splice(j, 1); if (j < i) i--; }
+      }
+
       for (const c of changes) {
         const isJob = isJobPath(space, c.from) || isJobPath(space, c.to);
         if (!isJob && c.to !== NEXT_ID) {
@@ -112,12 +129,45 @@ export function checkCommits(space, range) {
         // Rule 8: answers come from whoever was asked; a job waiting on someone does not move on without one.
         const beforeText = c.st === 'A' ? '' : show(`${parent}:${c.from}`);
         const afterText = c.st === 'D' ? '' : show(`${sha}:${c.to}`);
-        const answerer = viaSolos && t.event === 'answered' && (relayOk || before?.waiting_on === principal);
+        // A holder never answers its own job: a question it answers itself was never put to anyone. (Its answer would
+        // not restart the gate's count either; only the supervisor's or the owner's do.) A relayed answer is the owner's words, recorded by a relay the owner lists, so the holder rule does not apply to it.
+        const answerer = viaSolos && t.event === 'answered' && (relayOk || (before?.waiting_on === principal && holderOf(before) !== principal));
         if (historyLines(afterText, 'answer').length > historyLines(beforeText, 'answer').length && !answerer)
           add(`adds an answer to ${c.to}, but only ${before?.waiting_on && before.waiting_on !== 'none' ? before.waiting_on : space.owner} (or a relay for ${space.owner}) answers it`);
         if (waitsOnPerson(space, before) && before.waiting_on !== principal && after && !answerer
           && (after.status !== before.status || after.waiting_on !== before.waiting_on) && !answeredSinceQuestion(afterText))
           add(`moves ${c.to} on while it waits on ${before.waiting_on}, with no answer`);
+        // Rule 9: the gate's count is read from the job's history, so those lines are guarded like answers. The lines of
+        // kind gate, answer, returned and reopened keep their order and are never removed; a gate line is added only by a
+        // failed `job done` from the holder, a returned line only by `job return` from the job's reviewer (not its
+        // holder), a reopened line never by a non-owner (reopening is the owner's).
+        const kept = text => (text || '').split('\n').filter(l => GATE_LINE.test(l));
+        const was9 = kept(beforeText); const now9 = kept(afterText);
+        if (c.st !== 'D' && was9.some((l, i) => now9[i] !== l)) add(`removes or reorders gate, answer, returned or reopened lines of ${c.to}`);
+        else for (const l of now9.slice(was9.length)) {
+          const kind = l.match(GATE_LINE)[1]; const holds = holderOf(before) === principal;
+          // The count restarts on whose name a line carries, so the name must be the signer's, and only a relay's
+          // answer (Relayed-for:) may say it records the owner's words.
+          const [, who = null, , text = ''] = l.match(HISTORY_LINE) || [];
+          if (who !== principal) add(`adds a ${kind} line to ${c.to} in the name of ${who || 'nobody'}, but ${principal} signed it`);
+          if (RELAYED.test(text) && !relayOk) add(`adds a line to ${c.to} that says it is relayed, but the commit is not a relayed answer by a relay in space.json`);
+          const fine = kind === 'answer' ? true // Rule 8 judges answers
+            : kind === 'gate' ? viaSolos && ['gate-failed', 'escalated'].includes(t.event) && holds
+            : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.status === 'review' && before?.review === principal && !holds : false;
+          if (!fine) add(`adds a ${kind} line to ${c.to} that only ${kind === 'gate' ? 'a failed solos job done by its holder' : kind === 'returned' ? 'solos job return by its reviewer' : `${space.owner}'s solos job reopen`} writes`);
+        }
+        // Rule 9, the parent and the check: a job's parent is set when it is created and only the owner changes it
+        // afterwards (so nobody swaps the job's supervisor); once a job has a check, only the owner changes or clears it.
+        if (before && after && (after.parent ?? 'none') !== (before.parent ?? 'none'))
+          add(`changes the parent of ${c.to}, which only ${space.owner} may do once a job is created`);
+        if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
+          add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
+        // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer, so it never
+        // answers or returns its own job. The count does not rely on these: it restarts only for the supervisor or the owner.
+        if (after && after.waiting_on === principal && before?.waiting_on !== principal)
+          add(`makes ${c.to} wait on ${principal}, its own signer`);
+        if (after && after.review === principal && before?.review !== principal)
+          add(`makes ${principal}, the signer, the reviewer of ${c.to}; a job is never reviewed by its holder`);
         // Rule 5: hand commits only edit job bodies.
         if (!viaSolos) {
           if (c.st === 'A' || c.st === 'C') add(`adds job file ${c.to} by hand; \`solos job new\` creates jobs`);
@@ -126,10 +176,11 @@ export function checkCommits(space, range) {
           else if (!same) add(`changes the frontmatter of ${c.to} by hand`);
           continue;
         }
-        // Rule 6: through solos, frontmatter changes need a reason the signer may make them.
+        // Rule 6: through solos, jobs are never deleted, and frontmatter changes need a reason the signer may make them.
+        if (c.st === 'D') add(`deletes job file ${c.from}; solos never deletes jobs`);
         if (same) continue;
         const was = holderOf(before);
-        const parentId = (after || before)?.parent;
+        const parentId = (before || after)?.parent; // an existing job's parent as it stood before; a new job's as created
         const supervisor = parentId && parentId !== 'none' ? claimHolder(root, sha, space.prefix, parentId) : null;
         const claimingFree = !was && (!after || [principal, null].includes(holderOf(after)));
         if (relayOk && !(was === principal || supervisor === principal)) {

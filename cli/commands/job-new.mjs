@@ -14,7 +14,7 @@ import { checkFlag } from '../lib/proof.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--model m [--expensive]] [--next "..."] [--check "<command>"] [--start]',
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--never n, or --never alone for your editor] [--model m [--expensive]] [--next "..."] [--check "<command>"] [--start]',
   booleans: ['start', 'review', 'expensive'],
 };
 
@@ -29,6 +29,8 @@ export async function run(ctx) {
   if (!f.area) usage('A job needs an area.', `solos job new ${space.name}/<area> "<title>", with an area of: ${space.areas.join(', ')}`);
   space.assertArea(f.area);
   const goal = f.goal === true ? editText('', 'goal') : typeof f.goal === 'string' ? f.goal.trim() : '';
+  const never = f.never === true ? editText('', 'never') : typeof f.never === 'string' ? f.never.trim() : '';
+  if ('never' in f && !never) usage('--never needs text.', 'solos job new ... --never "<what the work must not do>"');
   const check = checkFlag(f.check);
   const model = typeof f.model === 'string' ? f.model : 'none';
   assertModelChoice(space, exec, model, f);
@@ -58,7 +60,7 @@ export async function run(ctx) {
         updated: today(), next: f.next || 'none', check, waiting_on: 'none',
         claimed_by: f.start ? exec : 'none', claimed_at: f.start ? at : 'none', claim_session: session,
       };
-      const text = newJobText(fields, title);
+      const text = newJobText(fields, title, never);
       fs.writeFileSync(file, goal ? text.replace('\n## Goal\n\n', `\n## Goal\n\n${goal}\n\n`) : text);
       const idFile = space.file('.solos', 'next-id');
       fs.mkdirSync(path.dirname(idFile), { recursive: true });

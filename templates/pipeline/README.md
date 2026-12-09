@@ -2,7 +2,7 @@
 title: Move a site to a new stack
 steps:
   - { id: archive, title: Archive the old site }
-  - { id: build, title: Build the new site, after: [archive] }
+  - { id: build, title: Build the new site, after: [archive], check: "npm test" }
   - { id: copy-review, title: Copy and voice review, review_of: build }
   - { id: code-review, title: Code review, review_of: build }
   - { id: checks, title: Accessibility, SEO and readiness checks, after: [copy-review, code-review] }
@@ -19,6 +19,8 @@ the runbooks, scripts and checks to use, and what "done" means for each.
 ## archive
 
 ## build
+
+The step's `check` runs when the worker marks it done. If it fails, the worker fixes the work and tries again; the third failure comes to whoever holds the parent job.
 
 ## copy-review, code-review
 

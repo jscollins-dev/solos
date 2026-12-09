@@ -77,6 +77,38 @@ export function proofText(p) {
   return s;
 }
 
+// The gate (spec: "Proof"). A check that does not exit 0 stops a non-owner's `job done`. Two failures send the job
+// back to its holder to fix; the third goes to the supervisor. A timeout is exit 124, so it fails too.
+export const GATE_ROUNDS = 3;
+export const gateFailed = p => p.exit !== 0 || p.timedOut;
+
+// Failures so far in the current round of fixes, counted from the job's own history lines: `(gate)` lines since the
+// last restart. An escalation does not end the count, so a job moved on without an answer (job edit --status) goes
+// straight back to the supervisor. The count belongs to the job, so a new holder carries on from it. The executor
+// name may not hold a colon, so a checkpoint whose text reads `(answer): x` cannot forge a line.
+export const GATE_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d [^\s:]+ \((gate|answer|returned|reopened)\): /;
+// Any history line: the executor who wrote it, and its kind in brackets when it has one (a checkpoint has none).
+export const HISTORY_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d ([^\s:()]+)(?: \(([^():]+)\))?: (.*)$/;
+export const RELAYED = /^relayed from (\S+): /; // a relay's record of the owner's answer (job answer --relayed-from)
+const RESTARTS = ['answer', 'returned', 'reopened'];
+// The rule (spec: "The gate"): the count restarts only on an (answer), (returned) or (reopened) line written by the
+// job's supervisor or by the owner, either directly or through a listed relay speaking for the owner. Any other such
+// line is kept in the history and leaves the count as it is. CI makes the name on each line its signer's (rule 9).
+export function gateFailures(body, { isOwner = () => false, isRelay = () => false, supervisor = null } = {}) {
+  let n = 0;
+  for (const l of (body || '').split('\n')) {
+    const m = l.match(HISTORY_LINE);
+    if (!m) continue;
+    const [, who, kind, text] = m;
+    if (kind === 'gate') n++;
+    else if (RESTARTS.includes(kind)) {
+      const relayed = RELAYED.exec(text);
+      if (who === supervisor || isOwner(who) || (relayed && isRelay(who) && isOwner(relayed[1]))) n = 0;
+    }
+  }
+  return n;
+}
+
 export function writeProof(body, text) {
   const block = `## Proof\n\n${text.trim()}\n\n`;
   const re = /^## Proof[ \t]*\n[\s\S]*?(?=^## |(?![\s\S]))/m;

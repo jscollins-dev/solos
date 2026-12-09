@@ -7,7 +7,7 @@ import { message } from '../lib/events.mjs';
 import { findJob, listJobs, nextIdNumber, jobDir, slugify, newJobText } from '../lib/jobs.mjs';
 import { today } from '../lib/config.mjs';
 import { refuse, usage, SolosError } from '../lib/errors.mjs';
-import { assertHolderOrOwner } from '../lib/lifecycle.mjs';
+import { assertHolderOrOwner, getSection } from '../lib/lifecycle.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
 import { depValue } from '../lib/deps.mjs';
 import { refresh } from '../lib/session.mjs';
@@ -51,6 +51,7 @@ export async function run(ctx) {
       todo.forEach((s, i) => ids.set(s.id, `${space.prefix}${n + i}`));
       // Work that a review step looks at goes to review when done, so its reviewers see it before it counts.
       const reviewed = new Set(steps.map(s => s.review_of).filter(Boolean));
+      const never = getSection(parent.body, 'Never'); // each new child inherits the parent's Never as written now
       const dir = jobDir(space, d);
       fs.mkdirSync(dir, { recursive: true });
       const files = []; const made = [];
@@ -62,11 +63,11 @@ export async function run(ctx) {
           id, title: s.title, status: 'open', area: d.area, pipeline: d.pipeline, project: d.project, client: d.client, parent: d.id,
           depends_on: depValue(s.after.map(a => ids.get(a))), review_of: s.review_of ? ids.get(s.review_of) : 'none', step: s.id, gate: s.gate || 'none',
           priority: d.priority, review: s.gate || reviewed.has(s.id) ? space.owner : 'none', model: s.model || 'none',
-          updated: today(), next: 'none', check: 'none', waiting_on: 'none', claimed_by: 'none', claimed_at: 'none', claim_session: 'none',
+          updated: today(), next: 'none', check: s.check || 'none', waiting_on: 'none', claimed_by: 'none', claimed_at: 'none', claim_session: 'none',
         };
         const goal = `Step "${s.id}" of the ${d.pipeline} pipeline (${rel}), for ${d.id}: ${d.title}.` +
           (s.gate ? ` A ${s.gate} gate: ${space.owner} approves it before it counts as done.` : '');
-        fs.writeFileSync(file, newJobText(fields, s.title).replace('\n## Goal\n\n', `\n## Goal\n\n${goal}\n\n`));
+        fs.writeFileSync(file, newJobText(fields, s.title, never || '').replace('\n## Goal\n\n', `\n## Goal\n\n${goal}\n\n`));
         files.push(file); made.push({ id, step: s.id, title: s.title, depends_on: s.after.map(a => ids.get(a)), review_of: fields.review_of, gate: fields.gate, path: path.relative(space.root, file) });
       }
       const idFile = space.file('.solos', 'next-id');

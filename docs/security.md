@@ -34,13 +34,25 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
-- A commit marked `Via: solos` touches only job files, and changes a job's frontmatter only if its signer holds that
-  job, holds its parent (an orchestrator), or is claiming a job nobody held. `Via: solos` can be typed by hand; this
-  rule bounds what a forged one can do, and the signature still says who made it.
+- A commit marked `Via: solos` touches only job files, never deletes one, and changes a job's frontmatter only if its
+  signer holds that job, holds its parent (an orchestrator) as it stood before the commit, or as created for a new job,
+  or is claiming a job nobody held. `Via: solos` can be typed by hand; this rule bounds what a forged one can do, and
+  the signature still says who made it.
 - An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
   their answer.
+- A job's gate lines (`gate`, `answer`, `returned` and `reopened` in its history) are never removed or reordered. A
+  `gate` line is added only by a failed `job done` from the job's holder, a `returned` line only by `job return` from
+  the job's reviewer (not its holder), and a `reopened` line only by the owner. So a holder cannot reset its own failure
+  count by editing the job. The count restarts only on an `answer`, `returned` or `reopened` line written by the job's
+  supervisor or by the owner, either directly or through a listed relay speaking for the owner (spec: "The gate"). CI
+  refuses such a line in a name other than its signer's, and a `relayed from` line that is not a relay's answer, so
+  nobody writes one as the supervisor or the owner. The CLI refuses a holder that waits on itself or answers its own job, and CI refuses
+  the same by hand, so the holder's own route is closed on both sides. A job is never reviewed by its holder. A job's
+  `parent` is set when the job is created and only the owner changes it afterwards, so an agent cannot swap its
+  supervisor; once a job has a check, only the owner changes or clears it; a holder may add one to a job that has none.
+  `job approve` still does not read the proof.
 - A force push fails the run: history should never be rewritten.
 
 ## Keys and access
@@ -67,8 +79,9 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   checkout, with no standard input, for at most 120 seconds. When `timeout` is installed, child processes are killed with it.
   The saved proof is the output after the secret scan's rules have redacted it and after it has been cut short, so a
   key the check prints is not written into the job. That redaction is those rules, not every shape a password can
-  take. This is not a sandbox: the command can do anything that person can already do. A failing check does not stop
-  `job done`; the exit status is kept on the job. The environment is inherited, so a test can use its usual
+  take. This is not a sandbox: the command can do anything that person can already do. A failing check stops an
+  executor's `job done` (twice back to the holder, the third time to the job's supervisor); the owner is not stopped, and
+  the failed proof is saved. The environment is inherited, so a test can use its usual
   credentials, and the environment itself is not copied into the job.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.
