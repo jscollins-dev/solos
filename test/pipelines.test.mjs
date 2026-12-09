@@ -59,7 +59,7 @@ steps:
     '4: step a is after "zz", which is not a step in this file',
     '4: steps wait on each other: a -> b -> a',
     '5: gate "later" is not owner or ship',
-    '6: unknown key "titel"; a step has id, title, after, review_of, gate, model',
+    '6: unknown key "titel"; a step has id, title, after, review_of, gate, model, check',
     '6: step a has no title',
     '6: step id "a" is used twice (first on line 4)',
     '7: step c is a review of itself',

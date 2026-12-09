@@ -1,13 +1,14 @@
 // solos job done <id> "<outcome>": finish a job, or submit it for review when review is set.
-// When the job has a check, run it first and save the output on the job (spec: "Proof").
+// When the job has a check, run it first and save the output on the job (spec: "Proof"). A failing check stops an
+// executor's job done (the gate): twice back to the holder to fix, the third time to the supervisor. The owner is not stopped.
 import { listJobs, assertTransition, OPEN_STATUSES } from '../lib/jobs.mjs';
-import { refuse, usage } from '../lib/errors.mjs';
+import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { removeClaim } from '../lib/claims.mjs';
 import { changeJob, assertHolderOrOwner, assertNotAwaitingAnswer, hasCheckpointSinceClaim } from '../lib/lifecycle.mjs';
 import { assertCommitted } from '../lib/session.mjs';
 import { normalizeId } from '../lib/jobs.mjs';
 import { supervisor } from '../lib/route.mjs';
-import { CHECK_ENV, runJobCheck, proofText, writeProof } from '../lib/proof.mjs';
+import { CHECK_ENV, GATE_ROUNDS, gateFailed, gateFailures, runJobCheck, proofText, writeProof } from '../lib/proof.mjs';
 
 export const meta = {
   name: 'job done', summary: 'Finishes a job (or submits it for review). Runs its check, when it has one.',
@@ -22,7 +23,7 @@ export async function run(ctx) {
   if (!args._[0] || !outcome) usage('Say what came of the job.', meta.usage);
   const owner = space.isOwner(exec);
   if (!owner) assertCommitted(space, normalizeId(space, args._[0]));
-  let proof = null;
+  let proof = null; let gate = null;
   const { job, event, pushed } = await changeJob(ctx, args._[0], {
     apply: job => {
       const d = job.data;
@@ -34,10 +35,25 @@ export async function run(ctx) {
       const children = listJobs(space).filter(c => c.data.parent === d.id && OPEN_STATUSES.includes(c.data.status));
       if (children.length) refuse(`${d.id} has open child jobs: ${children.map(c => `${c.id} (${c.data.status})`).join(', ')}.`, 'Finish or drop them first.');
       const command = d.check && d.check !== 'none' ? d.check : null;
+      proof = null; gate = null; // apply may run again after a pull
       if (command) {
         proof = runJobCheck(space.root, command);
         job.body = writeProof(job.body, proofText(proof));
-      } else proof = null;
+        if (gateFailed(proof) && !owner) {
+          const round = gateFailures(job.body) + 1; const to = supervisor(space, job);
+          const what = proof.timedOut ? 'timed out' : `exit ${proof.exit}`;
+          gate = { round, to, escalated: round >= GATE_ROUNDS };
+          if (!gate.escalated) {
+            job.append(exec, 'gate', `check failed (${what}), failure ${round} of ${GATE_ROUNDS}`).touch();
+            return { files: [job.save()], event: 'gate-failed', text: `${what}, failure ${round} of ${GATE_ROUNDS}` };
+          }
+          if (d.status !== 'waiting') assertTransition(d.status, 'waiting');
+          job.append(exec, 'gate', `escalated: check failed (${what}) ${GATE_ROUNDS} times, ${to} decides`)
+            .set('status', 'waiting').set('waiting_on', to).set('next', `Check failed ${GATE_ROUNDS} times: ${command}`)
+            .claim(exec, 'handoff', d.claimed_at).touch(); // reserved for the holder, as ask does, so an answer starts them again
+          return { files: [job.save()], event: 'escalated', text: `check failed ${GATE_ROUNDS} times (${what})`, for: to };
+        }
+      }
       // The owner reviewing their own work is pointless, so review applies to other executors only.
       const to = d.review !== 'none' && !owner ? 'review' : 'done';
       assertTransition(d.status, to);
@@ -49,10 +65,21 @@ export async function run(ctx) {
     },
   });
   const d = job.data;
+  if (gate) {
+    const fail = { id: d.id, status: d.status, pushed, path: job.rel, round: gate.round, escalated: gate.escalated, waiting_on: gate.escalated ? gate.to : null,
+      check: { command: proof.command, exit: proof.exit, timed_out: proof.timedOut } };
+    const failed = `The check on ${d.id} failed (${proof.timedOut ? 'timed out' : `exit ${proof.exit}`}): ${proof.command}. The output is under ## Proof in ${job.rel}.`;
+    if (!gate.escalated) throw new SolosError(failed, { code: 1, data: fail,
+      fix: `Fix the work, commit it, then run solos job done ${d.id} "<outcome>" again. Failure ${gate.round} of ${GATE_ROUNDS}: after ${GATE_ROUNDS}, the job goes to ${gate.to}.` });
+    removeClaim(space.name, d.id);
+    throw new SolosError(`${failed} That was failure ${GATE_ROUNDS} of ${GATE_ROUNDS}; ${d.id} is waiting on ${gate.to}.`, { code: 1, data: fail,
+      fix: `Stop here: do not wait or poll. When ${gate.to} answers, solos starts you again on this job and the answer is in solos context.` });
+  }
   if (event === 'done') removeClaim(space.name, d.id);
   out.set('id', d.id).set('status', d.status).set('path', job.rel).set('pushed', pushed)
     .set('check', proof ? { command: proof.command, exit: proof.exit, timed_out: proof.timedOut } : null);
   if (proof) out.line(`Check: ${proof.command} (${proof.timedOut ? 'timed out' : `exit ${proof.exit}`})`);
+  if (proof && gateFailed(proof)) out.line(`The check failed. ${space.owner} is not stopped by it, so the job went on; the failed proof is saved.`);
   if (event === 'review') {
     out.line(`Submitted ${space.name}/${d.id} for review by ${d.review}. You still hold it.`);
     out.next(`stop here: ${d.review} approves it, or returns it and solos starts you again with what to fix`);

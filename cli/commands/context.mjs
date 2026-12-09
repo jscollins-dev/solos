@@ -42,7 +42,7 @@ export async function run(ctx) {
   if (d.pipeline !== 'none') addFile(space.file('areas', d.area, 'pipelines', d.pipeline, 'README.md'), space.root);
   if (d.parent !== 'none') {
     const parent = findJob(space, d.parent);
-    add(`parent ${parent.id} (${parent.rel})`, `Title: ${parent.data.title}\nGoal: ${getSection(parent.body, 'Goal') || '(none)'}`);
+    add(`parent ${parent.id} (${parent.rel})`, `Title: ${parent.data.title}\nGoal: ${getSection(parent.body, 'Goal') || '(none)'}${getSection(parent.body, 'Never') ? `\nNever: ${getSection(parent.body, 'Never')}` : ''}`);
   }
   if (d.review_of && d.review_of !== 'none') {
     let work = null; try { work = findJob(space, d.review_of); } catch {}

@@ -119,6 +119,8 @@ export function jobDir(space, { area, project, client }) {
   return space.file('areas', area, 'jobs');
 }
 
-export function newJobText(fields, title) {
-  return stringify(fields, `# ${fields.id}, ${title}\n\n## Goal\n\n## Done means\n\n## Checkpoints\n`);
+// `never` is optional text for a `## Never` section after `## Done means`.
+export function newJobText(fields, title, never = '') {
+  const section = never.trim() ? `## Never\n\n${never.trim()}\n\n` : '';
+  return stringify(fields, `# ${fields.id}, ${title}\n\n## Goal\n\n## Done means\n\n${section}## Checkpoints\n`);
 }

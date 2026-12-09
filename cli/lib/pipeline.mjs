@@ -1,13 +1,13 @@
 // Pipeline files (spec: "Pipelines"): areas/<area>/pipelines/<name>/README.md, with a `steps:` list in its frontmatter,
 // one step per line in flow-map style. Job frontmatter stays flat; this reads only this small subset:
-//   - { id: build, title: Build the site, after: [archive], review_of: x, gate: owner|ship, model: m }
+//   - { id: build, title: Build the site, after: [archive], review_of: x, gate: owner|ship, model: m, check: "<command>" }
 // A comma ends a value only where a `key:` follows, so titles may hold commas ("Accessibility, SEO and checks");
 // quote a title that has ", word:" in it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { findCycle } from './deps.mjs';
 
-const KEYS = ['id', 'title', 'after', 'review_of', 'gate', 'model'];
+const KEYS = ['id', 'title', 'after', 'review_of', 'gate', 'model', 'check'];
 const GATES = ['owner', 'ship'];
 // Splits a step's inside at commas that start a new `key:`, outside quotes and brackets.
 function splitStep(s) {
@@ -60,7 +60,8 @@ export function parsePipeline(text) {
     }
     const m = l.match(/^\s*-\s*\{(.*)\}\s*$/);
     if (!inSteps || !m) { add(n, inSteps ? 'a step is one line: - { id: x, title: ... }' : 'is not `key: value` or a step under steps:'); continue; }
-    const step = { id: null, title: null, after: [], review_of: null, gate: null, model: null, line: n };
+    let checked = false;
+    const step = { id: null, title: null, after: [], review_of: null, gate: null, model: null, check: null, line: n };
     for (const part of splitStep(m[1])) {
       const kv = part.match(/^\s*([a-z_]+)\s*:\s*(.*?)\s*$/);
       if (!kv) { add(n, `cannot read "${part.trim()}"`); continue; }
@@ -69,11 +70,16 @@ export function parsePipeline(text) {
       if (k === 'after') {
         const list = v.match(/^\[(.*)\]$/);
         step.after = (list ? list[1] : v).split(',').map(s => unquote(s.trim())).filter(Boolean);
-      } else step[k] = unquote(v) || null;
+      } else {
+        // A check is one shell command, a single-line string. A bare [..] or {..} is a list or a map; quote a command that starts with one.
+        if (k === 'check') { if (/^[\[{]/.test(v)) { add(n, `step check is not a single-line string: quote the command`); continue; } checked = true; }
+        step[k] = unquote(v) || null;
+      }
     }
     if (!step.id) add(n, 'step has no id');
     else if (!/^[a-z0-9][a-z0-9-]*$/.test(step.id)) add(n, `step id "${step.id}" is not lowercase letters, digits and dashes`);
     if (!step.title) add(n, `step ${step.id || ''} has no title`.replace('  ', ' '));
+    if (checked && !step.check) add(n, `step ${step.id || ''} has a check with no command`.replace('  ', ' '));
     if (step.gate && !GATES.includes(step.gate)) add(n, `gate "${step.gate}" is not owner or ship`);
     steps.push(step);
   }

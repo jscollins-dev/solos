@@ -127,6 +127,8 @@ claim_session: none
 ## Checkpoints
 ```
 
+The body has `## Goal`, `## Done means` and `## Checkpoints`. Two sections are optional and written only when there is something to put in them: `## Never`, after `## Done means`, lists what the work must not do (`job new --never`, `job edit --never`; `solos context` prints it, and a child's context prints its parent's too; see Pipelines for how `job plan` copies it), and `## Proof`, above `## Checkpoints` (see Proof). A job file with neither is complete.
+
 Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step`, `gate` and `check` are optional, since older job files lack them. `check`, when present, comes after `next`.
 
 | Field | Values |
@@ -168,7 +170,7 @@ An agent's `job done` and `end` refuse while its checkout has uncommitted work, 
 
 `check` is one shell command, the runnable part of "done". The prose under `## Done means` is not run. Set it with `solos job new ... --check "<command>"` or `solos job edit <id> --check "<command>"`, and clear it with `--check none`. A job with no check (the field missing, or `none`) is finished exactly as before.
 
-`solos job done` runs the check when it finishes the job or submits it for review, in that same commit. The command is `sh -c` of the field, in the space checkout, with no standard input, as the person who runs `job done`, with their environment. It may run for 120 seconds (`SOLOS_CHECK_TIMEOUT`, seconds, from 1 to 3600; anything else is 120). Past that it is killed and the exit is 124 with `timed_out: true`. `timeout` kills the process group, so children die too; if `timeout` is not installed, only the command itself is killed. A check that runs `solos job done` is refused, so a check cannot finish the job itself.
+`solos job done` runs the check when it finishes the job or submits it for review, in that same commit. For an executor (anyone but the owner) the check is a gate: see below. The command is `sh -c` of the field, in the space checkout, with no standard input, as the person who runs `job done`, with their environment. It may run for 120 seconds (`SOLOS_CHECK_TIMEOUT`, seconds, from 1 to 3600; anything else is 120). Past that it is killed and the exit is 124 with `timed_out: true`. `timeout` kills the process group, so children die too; if `timeout` is not installed, only the command itself is killed. A check that runs `solos job done` is refused, so a check cannot finish the job itself.
 
 The output and exit status are written under `## Proof`, above `## Checkpoints`, replacing any earlier proof:
 
@@ -180,7 +182,15 @@ stdout:
   ...
 ```
 
-Each saved stream is cut at 32,000 characters. Before it is written, text that matches the secret scan is replaced with `[redacted]`, so a key the command prints does not land in the job. Lines of output are indented, so a line the command prints cannot end the section. Files the check creates stay in the worktree; `job done` commits the job file only. A non-zero exit is saved with the job, and the job still moves to `done` or `review`. Approval does not read the proof.
+Each saved stream is cut at 32,000 characters. Before it is written, text that matches the secret scan is replaced with `[redacted]`, so a key the command prints does not land in the job. Lines of output are indented, so a line the command prints cannot end the section. Files the check creates stay in the worktree; `job done` commits the job file only. A non-zero exit is always saved under `## Proof`. Approval does not read the proof.
+
+**The gate.** A check passes only on exit 0; a timeout (exit 124) fails. When an executor's check fails, `job done` exits 1 and the job does not move to `done` or `review`. Nothing but the job file changes, and it is committed and pushed with the failed proof and a history line `- <time> <executor> (gate): check failed (exit N), failure K of 3`. The message names the check and its exit, points at `## Proof` for the output (not printed, since it may have held a secret), and says to fix the work, commit it and run `job done` again; a checkpoint since the failure is not needed. The job stays `in-progress` and held. The commit's event is `gate-failed`, with no `For:`.
+
+The third failure in a row does not go back to the holder: the job becomes `waiting`, `waiting_on` its supervisor (the holder of its parent when that is not the owner or the executor itself, otherwise the owner), reserved for the holder as `ask` does, with the history line `(gate): escalated: check failed (exit N) 3 times, <who> decides`, the event `escalated` and a `For:` trailer naming the supervisor. The agent is told to stop. `solos inbox --for <who>` lists it as a job waiting on them, and their `job answer` starts the holder again.
+
+The count is read from the job's own `(gate)` history lines, so no field holds it and it follows the job when it is handed to another executor. It starts again at 0 after an escalation, a `job answer`, a `job return` or a `job reopen`: failures are counted since the latest of those. Each fix is a failure 1 or 2 again after any of them.
+
+The owner is not stopped: the owner's `job done` on a failing check saves the failed proof, prints that the check failed, and finishes the job as for a passing one (`check.exit` in `--json` shows it). A job with no check, or a job file older than `check`, has no gate.
 
 ### Dependencies
 
@@ -213,13 +223,13 @@ steps:
 ---
 ```
 
-A step has `id` (lowercase letters, digits, dashes; unique in the file), `title`, and optionally `after: [ids]`, `review_of: <id>`, `gate: owner|ship` and `model`. This is not general YAML: a comma ends a value only where a `key:` follows, so titles may hold commas; quote a title holding `, word:`. `after` and `review_of` name steps in the same file, and steps may not wait on each other in a cycle. `solos check` reports every problem in every pipeline file in the space as `path:line: problem`, and a pipeline folder without a README.md.
+A step has `id` (lowercase letters, digits, dashes; unique in the file), `title`, and optionally `after: [ids]`, `review_of: <id>`, `gate: owner|ship`, `model` and `check: "<command>"` (the child's `check`; one shell command in one line, so quote one that holds `, word:`; `solos check` reports an empty `check:` and an unquoted list or map). This is not general YAML: a comma ends a value only where a `key:` follows, so titles may hold commas; quote a title holding `, word:`. `after` and `review_of` name steps in the same file, and steps may not wait on each other in a cycle. `solos check` reports every problem in every pipeline file in the space as `path:line: problem`, and a pipeline folder without a README.md.
 
 A job uses a pipeline from its own area: `solos job new ... --pipeline <name>` or `solos job edit <id> --pipeline <name>|none` (refused if there is no such pipeline in the area).
 
-`solos job plan <id> [--expensive]` (the job's holder or the owner; needs a push) creates one child job per step, in one commit with event `planned` on the parent and ids allocated together, and prints a table of id, step, depends on, review of and gate. Each child has `parent` the job; the parent's area, client, project, priority and `pipeline`; `title` from the step; `depends_on` from `after` and `review_of` from `review_of` (as the children's ids); `step` the step id; `gate` from the step; `model` from the step (checked as `--model` is, so an expensive one needs the owner and `--expensive`); and a goal naming the step and the pipeline file. `review` is set to the owner on gate steps and on steps another step reviews, so that work stops in `review` where its reviewers can see it; at `job done` routing sends a reviewed step to the parent's holder (below), but a gate always to the owner. `gate: ship` is recorded for `solos ship` and otherwise behaves as `owner` for now.
+`solos job plan <id> [--expensive]` (the job's holder or the owner; needs a push) creates one child job per step, in one commit with event `planned` on the parent and ids allocated together, and prints a table of id, step, depends on, review of and gate. Each child has `parent` the job; the parent's area, client, project, priority and `pipeline`; `title` from the step; `depends_on` from `after` and `review_of` from `review_of` (as the children's ids); `step` the step id; `gate` from the step; `model` from the step (checked as `--model` is, so an expensive one needs the owner and `--expensive`); `check` from the step (`none` when the step has none); the parent's `## Never` section, copied as it is at that moment into each child made by this run; and a goal naming the step and the pipeline file. `review` is set to the owner on gate steps and on steps another step reviews, so that work stops in `review` where its reviewers can see it; at `job done` routing sends a reviewed step to the parent's holder (below), but a gate always to the owner. `gate: ship` is recorded for `solos ship` and otherwise behaves as `owner` for now.
 
-Planning again adds only steps that no child of the job (in any status, dropped included) has as its `step`, so a pipeline that gained a step can be planned again; new steps depend on the existing children's ids. Existing children are not changed when their step changes. A pipeline file with problems is refused whole, listing them; so are a job with no pipeline, one not in the job's area, and a finished job. Each child's `solos context` includes the pipeline file (from `pipeline`), and a review's includes the title, status, goal and last line of the work it reviews.
+Planning again adds only steps that no child of the job (in any status, dropped included) has as its `step`, so a pipeline that gained a step can be planned again; new steps depend on the existing children's ids. Existing children are not changed when their step or the parent's Never changes, so planning again never repeats a Never in them; only a step planned later gets the Never as it then is. A pipeline file with problems is refused whole, listing them; so are a job with no pipeline, one not in the job's area, and a finished job. Each child's `solos context` includes the pipeline file (from `pipeline`), and a review's includes the title, status, goal and last line of the work it reviews.
 
 Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
 
@@ -247,9 +257,9 @@ Session: <claim session or none>
 Via: solos
 ```
 
-Events: `created`, `planned`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
+Events: `created`, `planned`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `gate-failed`, `escalated`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
 
-Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
+Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts), `escalated` (the supervisor who decides after a third failed check; `gate-failed` has none: the holder fixes it). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
 
 Waiting on a person. A job that is waiting or blocked on a person (the owner, or an executor in `executors.json`) moves on only through that person's answer: its holder may still checkpoint, note and `end`, but `job edit --status`/`--waiting-on` and `job done` are refused until `job answer` (or `resume` after an answer). A job waiting on a thing (`--waiting-on "DNS change"`) stays the holder's to move on.
 

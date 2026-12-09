@@ -38,6 +38,15 @@ export function setSection(body, name, text) {
   return i < 0 ? body.replace(/\s*$/, '\n\n') + block : body.slice(0, i) + block + body.slice(i);
 }
 
+// The `## Never` section sits right after `## Done means`, or before Proof and Checkpoints when there is none.
+export function setNever(body, text) {
+  if (getSection(body, 'Never') !== null) return setSection(body, 'Never', text);
+  const block = `## Never\n\n${text.trim()}\n\n`;
+  const done = body.match(/^## Done means[ \t]*\n[\s\S]*?(?=^## |(?![\s\S]))/m);
+  if (done) { const at = done.index + done[0].length; return body.slice(0, at).replace(/\s*$/, '\n\n') + block + body.slice(at); }
+  return setSection(body, 'Never', text);
+}
+
 // Moves a job file into another jobs folder, keeping a done/ or dropped/ subfolder. Returns the paths touched.
 export function moveJob(job, newBase) {
   const dir = path.dirname(job.path);
