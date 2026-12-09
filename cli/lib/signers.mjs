@@ -28,8 +28,10 @@
 //      changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer the
 //      one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
 //      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
-// A non-owner merge is judged separately (mergeProblems): solos never makes one, so it may not say Via: solos, and the
-// job files and .solos/next-id in it must be what its parents give without an edit.
+// A non-owner merge is judged separately: solos never makes one, so it may not say Via: solos; the job files,
+// .solos/next-id and owner files in it must be what its parents give without an edit (mergeProblems); and no two of its
+// parents may each have changed, since they split, anything the rules read (splitSides), because the commits it brings
+// in were each judged without the other side's changes.
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do: it may do only what the real command for that
 // event does. The signature still says who did it.
 import fs from 'node:fs';
@@ -37,17 +39,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { git } from './git.mjs';
 import { parseTrailers } from './events.mjs';
-import { parse, escapeRe } from './frontmatter.mjs';
+import { parse, escapeRe, oneLine } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
 import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
-import { readiness, depIds, reviewOf, workedOn } from './deps.mjs';
+import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
+import { parsePipeline, pipelineRel, isPipelineName } from './pipeline.mjs';
 import { OPEN_STATUSES } from './jobs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
+const PIPELINE = /^areas\/[^/]+\/pipelines\/[^/]+\/README\.md$/;
 const ANSWER_FIELDS = ['status', 'waiting_on', 'next', 'updated'];
+const ON_ADD = ['may-claim-new', 'gate-reviewed', 'as-planned']; // conditions on a job being added
 
 export function checkCommits(space, range) {
   const root = space.root;
@@ -115,9 +120,11 @@ export function checkCommits(space, range) {
       if (touched.length && !owner) add(`changes ${touched.join(', ')}, which only ${space.owner} may change (signed by ${principal})`);
       else if (touched.includes('allowed_signers')) trusted = show(`${sha}:allowed_signers`) || '';
       if (owner) continue;
-      if (merge) { // Rules 5 and 6 for merges.
+      if (merge) { // Rules 4, 5 and 6 for merges.
         if (viaSolos) add('is a merge commit that says Via: solos; solos never makes merge commits');
         for (const p of mergeProblems(space, root, sha, parents)) add(`is a merge that changes ${p} beyond what its parents hold; only ${space.owner} may, or rebase instead`);
+        const sides = splitSides(space, root, parents);
+        if (sides.length > 1) add(`is a merge of lines that each changed job files, ${NEXT_ID}, owner files or pipelines since they split (${sides.map(s => s.join(', ')).join(' | ')}), so each was judged without the other's changes; only ${space.owner} may, or rebase instead`);
         continue;
       }
 
@@ -297,7 +304,37 @@ export function checkCommits(space, range) {
           return n >= GATE_ROUNDS ? null : `${id} has failed ${n} times, not ${GATE_ROUNDS}`;
         }
         if (need === 'gate-reviewed') return after.gate && after.gate !== 'none' && after.review !== space.owner ? `${after.id} is a ${after.gate} gate with no review by ${space.owner}` : null;
+        if (need === 'as-planned') return notAsPlanned(after);
+        if (need === 'one-gate-line') {
+          const n = historyLines(afterText, 'gate').length - historyLines(beforeText, 'gate').length;
+          return n === 1 ? null : `${id} gets ${n} (gate) lines; a failed check adds one`;
+        }
         throw new Error(`allowlist names an unknown condition: ${need}`);
+      };
+      // job plan's twin: each child it adds is what the parent's pipeline, as it stood before the commit, gives its step.
+      const notAsPlanned = child => {
+        const job = was_?.job(t.job);
+        if (!job) return `${t.job || 'no job'} does not exist`;
+        const { area, pipeline } = job.data;
+        const rel = isPipelineName(pipeline) ? pipelineRel(area, pipeline) : null;
+        const text = rel && show(`${parent}:${rel}`);
+        const p = text ? parsePipeline(text) : null;
+        if (!p || p.problems.length) return `${t.job} has no readable pipeline (${rel || pipeline || 'none'})`;
+        const step = p.steps.find(s => s.id === child.step);
+        if (!step) return `step ${child.step ?? 'none'} is not a step of ${rel}`;
+        const ids = new Map(was_.children(t.job).filter(j => j.data.step && j.data.step !== 'none').map(j => [j.data.step, j.data.id]));
+        if (ids.has(step.id)) return `step ${step.id} already has a job, ${ids.get(step.id)}`;
+        const added = changes.filter(c => c.st === 'A' && isJobPath(space, c.to)).map(c => front(`${sha}:${c.to}`));
+        if (added.filter(d => d.step === step.id).length > 1) return `step ${step.id} is given two jobs`;
+        for (const d of added) ids.set(d.step, d.id);
+        const unplanned = [...step.after, ...(step.review_of ? [step.review_of] : [])].find(s => !ids.has(s));
+        if (unplanned) return `step ${step.id} waits on step ${unplanned}, which has no job`;
+        const want = {
+          gate: step.gate || 'none', review: step.gate || p.steps.some(s => s.review_of === step.id) ? space.owner : 'none',
+          check: oneLine(step.check || 'none'), review_of: step.review_of ? ids.get(step.review_of) : 'none', depends_on: depValue(step.after.map(a => ids.get(a))),
+        };
+        const wrong = Object.keys(want).filter(k => child[k] !== want[k]);
+        return wrong.length ? `step ${step.id} of ${rel} gives ${wrong.map(k => `${k} ${want[k]}, not ${child[k] ?? 'none'}`).join('; ')}` : null;
       };
       // Whether the entry applies to this job at all: who, from which status, with which fields, and its conditions.
       const preconditions = (ctx, name) => {
@@ -307,7 +344,7 @@ export function checkCommits(space, range) {
         for (const [k, want] of Object.entries(listed.when || {}))
           if ((before[k] && before[k] !== 'none' ? 'set' : 'none') !== want) return add(`${ev} on ${name}, whose ${k} is ${before[k] ?? 'none'}; it applies only where ${k} is ${want}`);
         for (const need of listed.needs || []) {
-          if (['may-claim-new', 'gate-reviewed'].includes(need)) continue; // judged on the job added
+          if (ON_ADD.includes(need)) continue; // judged on the job added
           const why = unmet(need, ctx);
           if (why) add(`${ev} on ${name}: ${why}`);
         }
@@ -325,7 +362,7 @@ export function checkCommits(space, range) {
           if (after?.id !== idOf(c.to)) add(`adds ${c.to} with id ${after?.id}, not the id in its name`);
           for (const [k, spec] of Object.entries(listed.add))
             if (!meets(spec, after?.[k], null, after)) add(`adds ${c.to} with ${k} ${after?.[k]}; ${ev} adds a job with ${k} ${describeSpec(spec)}`);
-          for (const need of ['may-claim-new', 'gate-reviewed'].filter(n => listed.needs?.includes(n))) {
+          for (const need of ON_ADD.filter(n => listed.needs?.includes(n))) {
             const why = unmet(need, { after });
             if (why) add(`adds ${c.to}, but ${why}`);
           }
@@ -435,20 +472,35 @@ function traced(root, rev, file, data, who) {
   return (base ? now.slice(logs(base.body).length) : now).some(l => mine.test(l));
 }
 
-// The job files and .solos/next-id that a merge holds otherwise than its parents give them: a file only one side
-// changed since the merge base takes that side's version, one nobody changed keeps the base's. Two different changes
-// to one file need an edit, which is a change of the merge's own. Taking one side's older copy is one too.
+const mergeBases = (root, parents) => (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
+// What only the owner or solos writes: the owner's files, job files and the id counter.
+const guarded = (space, f) => f === NEXT_ID || OWNER_FILES.includes(f) || isJobPath(space, f);
+
+// The guarded files that a merge holds otherwise than its parents give them: a file only one side changed since the
+// merge base takes that side's version, one nobody changed keeps the base's. Two different changes to one file need an
+// edit, which is a change of the merge's own. Taking one side's older copy is one too.
 function mergeProblems(space, root, sha, parents) {
   const names = parents.flatMap(p => git(root, ['diff-tree', '-r', '--no-renames', '--name-only', '-z', p, sha]).split('\0'));
-  const files = [...new Set(names)].filter(f => f && (f === NEXT_ID || isJobPath(space, f)));
+  const files = [...new Set(names)].filter(f => f && guarded(space, f));
   if (!files.length) return [];
-  const bases = (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
+  const bases = mergeBases(root, parents);
   const blob = (rev, f) => (rev && git(root, ['rev-parse', '--verify', '--quiet', `${rev}:${f}`], { allowFail: true })?.trim()) || '';
   return files.filter(f => (bases.length ? bases : [null]).some(base => {
     const was = blob(base, f);
     const changed = [...new Set(parents.map(p => blob(p, f)).filter(b => b !== was))];
     return changed.length > 1 || blob(sha, f) !== (changed.length ? changed[0] : was);
   }));
+}
+
+// For each parent of a merge that changed any of what the rules read (guarded files and pipelines) since the parents
+// split, those files: what its own commits touched, and how it differs from the merge base.
+function splitSides(space, root, parents) {
+  const bases = mergeBases(root, parents);
+  return parents.map(p => {
+    const own = git(root, ['log', '--format=', '--name-only', '--no-renames', '-z', p, '--not', ...parents.filter(x => x !== p)]);
+    const net = bases.map(b => git(root, ['diff-tree', '-r', '--no-renames', '--name-only', '-z', b, p]));
+    return [...new Set([own, ...net].join('\0').split(/[\0\n]/))].filter(f => f && (guarded(space, f) || PIPELINE.test(f)));
+  }).filter(files => files.length);
 }
 
 // claimed_by of the job file for `id` in the tree at `sha`, or null.

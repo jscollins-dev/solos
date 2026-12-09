@@ -53,7 +53,7 @@ export const ALLOWLIST = {
   created: { nextId: true, fields: {}, lines: [], needs: ['may-claim-new'], add: {
     status: ['open', 'in-progress'], waiting_on: NONE, claimed_by: ['none', SIGNER], review: ['none', OWNER_NAME], priority: PRIORITY,
     model: CHEAP, parent: PARENT, step: ABSENT, gate: ABSENT } },
-  planned: { by: ['holder'], from: LIVE, when: { pipeline: 'set' }, nextId: true, fields: { updated: ANY }, lines: ['planned'], needs: ['gate-reviewed'], add: {
+  planned: { by: ['holder'], from: LIVE, when: { pipeline: 'set' }, nextId: true, fields: { updated: ANY }, lines: ['planned'], needs: ['gate-reviewed', 'as-planned'], add: {
     status: ['open'], waiting_on: NONE, ...RELEASED, review: ['none', OWNER_NAME], model: CHEAP, parent: JOB } },
   claimed: { by: ['claimer'], from: LIVE, needs: ['may-claim', 'other-worker', 'ready'], lines: [],
     fields: { status: { 'in-progress': ['open'] }, claimed_by: SIGNER, claimed_at: ANY, claim_session: ANY, updated: ANY } },
@@ -77,8 +77,8 @@ export const ALLOWLIST = {
   dropped: { by: ['holder'], from: LIVE, move: 'state', fields: { status: ['dropped'], ...RELEASED, updated: ANY }, lines: ['dropped'] },
   returned: { by: ['reviewer'], from: ['review'], lines: ['returned'],
     fields: { status: ['in-progress'], next: ANY, model: CHEAP, claimed_at: ANY, claim_session: ['handoff'], updated: ANY } },
-  'gate-failed': { by: ['holder'], from: FINISHABLE, when: { check: 'set' }, needs: [...DONE_NEEDS, 'rounds-left'], fields: { updated: ANY }, lines: ['gate'] },
-  escalated: { by: ['holder'], from: ['in-progress', 'waiting', 'blocked'], when: { check: 'set' }, needs: [...DONE_NEEDS, 'rounds-spent'], lines: ['gate'],
+  'gate-failed': { by: ['holder'], from: FINISHABLE, when: { check: 'set' }, needs: [...DONE_NEEDS, 'one-gate-line', 'rounds-left'], fields: { updated: ANY }, lines: ['gate'] },
+  escalated: { by: ['holder'], from: ['in-progress', 'waiting', 'blocked'], when: { check: 'set' }, needs: [...DONE_NEEDS, 'one-gate-line', 'rounds-spent'], lines: ['gate'],
     fields: { status: ['waiting'], waiting_on: SUPERVISOR, next: ANY, ...RESERVED, updated: ANY } },
   // Owner only: the commands refuse anyone else. space, spaces, frozen and unfrozen never touch a job file.
   reserved: OWNER, taken: OWNER, reopened: OWNER, prefix: OWNER, space: OWNER, spaces: OWNER, frozen: OWNER, unfrozen: OWNER,

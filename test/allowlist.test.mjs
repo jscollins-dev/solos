@@ -726,3 +726,186 @@ test('the refusals in the job commands are the ones the list was written against
     'lib/lifecycle.mjs': 3,
   });
 });
+
+// ---- merges: what they change, and what they bring in ----
+
+const SPLIT = /is a merge of lines that each changed job files, \.solos\/next-id, owner files or pipelines since they split/;
+// Runs `onSide` for real (the command pushes), keeps its commits as a branch `side`, takes them off the remote again, then
+// runs `onMain` for the owner. Returns the head both started from.
+function split(t, onSide, onMain, m = t.alpha) {
+  const { owner } = t;
+  sync(owner, m);
+  const fork = head(m);
+  onSide(); m.git('branch', '-q', '-f', 'side', 'HEAD');
+  m.git('push', '-q', '-f', 'origin', `${fork}:main`); m.git('reset', '-q', '--hard', fork);
+  sync(owner); owner.git('reset', '-q', '--hard', 'origin/main'); onMain(); owner.git('push', '-q'); sync(m);
+  return fork;
+}
+const mergeSide = (m, change = () => {}, branches = ['side']) => {
+  const r = gitAs(m, ['merge', '-q', '--no-ff', '--no-commit', ...branches]);
+  assert.equal(r.code, 0, r.stderr);
+  change(); m.git('add', '-A'); commit(m, 'Merge side');
+};
+const mergeFound = (m, base) => found(m, base).filter(l => l.startsWith('Merge side')).join('\n');
+const note = (m, name, id) => { edit(m, name, () => `${name}\n`); m.git('add', name); commit(m, `Code\n\nJob: ${id}`); };
+
+test('a non-owner merge may not add a signing key or an area for itself', () => {
+  const { w, owner, alpha } = signedWorld();
+  const id = ok(alpha.run(['job', 'new', '--area', 'development', 'Mine', '--start', '--review'])).id;
+  const base = head(alpha);
+  alpha.git('checkout', '-q', '-b', 'side'); note(alpha, 'side.md', id);
+  alpha.git('checkout', '-q', 'main'); note(alpha, 'main.md', id);
+  const mine = signWith(w, alpha, 'second'); alpha.git('config', 'user.signingkey', path.join(w.root, 'alpha.key'));
+  mergeSide(alpha, () => {
+    edit(alpha, 'allowed_signers', s => `${s}owner@m0 namespaces="git" ${mine}\n`);
+    edit(alpha, 'executors.json', s => { const j = JSON.parse(s); j.executors['alpha@m1'].areas = ['*']; j.executors['alpha@m1'].tier = 'ship'; return JSON.stringify(j, null, 2) + '\n'; });
+  });
+  const all = mergeFound(alpha, base);
+  assert.match(all, /is a merge that changes allowed_signers beyond what its parents hold; only owner may/);
+  assert.match(all, /is a merge that changes executors\.json beyond what its parents hold/);
+  alpha.git('reset', '-q', '--hard', 'HEAD~1');
+  mergeSide(alpha, () => edit(alpha, 'space.json', s => JSON.stringify({ ...JSON.parse(s), relays: ['alpha@m1'] }, null, 2) + '\n'));
+  assert.match(mergeFound(alpha, base), /is a merge that changes space\.json beyond/);
+  // The owner's own change, merged with code, passes; a merge that drops it does not.
+  alpha.git('reset', '-q', '--hard', base); alpha.git('push', '-q');
+  split({ owner, alpha }, () => note(alpha, 'side.md', id), () => { edit(owner, 'allowed_signers', s => `${s}# a comment\n`); commit(owner, 'Owner edits the keys'); });
+  const before = head(alpha);
+  mergeSide(alpha);
+  nothing(alpha, base);
+  alpha.git('reset', '-q', '--hard', before);
+  mergeSide(alpha, () => alpha.git('checkout', '-q', base, '--', 'allowed_signers'));
+  assert.match(mergeFound(alpha, before), /is a merge that changes allowed_signers beyond/);
+  w.cleanup();
+});
+
+test('a non-owner merge may not bring in commits judged without the other side\'s changes', () => {
+  const t = signedWorld(); const { w, owner, alpha, beta } = t;
+  const id = ok(owner.run(['job', 'new', '--area', 'development', 'Wanted'])).id;
+  // M4b: the owner takes the area away; alpha merges a start made before that.
+  const start = () => ok(alpha.run(['start', id]));
+  const take = () => { edit(owner, 'executors.json', s => { const j = JSON.parse(s); j.executors['alpha@m1'].areas = ['marketing']; return JSON.stringify(j, null, 2) + '\n'; }); commit(owner, 'Take development from alpha'); };
+  split(t, start, take);
+  const before = head(alpha);
+  assert.notEqual(alpha.run(['start', id]).code, 0);
+  mergeSide(alpha);
+  assert.match(mergeFound(alpha, before), SPLIT);
+  assert.match(mergeFound(alpha, before), /executors\.json/);
+  // The other way round: the stale commit is the merge's first parent.
+  alpha.git('checkout', '-q', '-B', 'main', 'side');
+  alpha.git('branch', '-q', '-f', 'side', before);
+  mergeSide(alpha);
+  assert.match(mergeFound(alpha, before), SPLIT);
+  alpha.git('reset', '-q', '--hard', before);
+  edit(owner, 'executors.json', s => { const j = JSON.parse(s); j.executors['alpha@m1'].areas = ['*']; return JSON.stringify(j, null, 2) + '\n'; });
+  commit(owner, 'Give it back'); owner.git('push', '-q'); sync(alpha);
+
+  // M4: the owner adds an open child; alpha merges a job done made before that.
+  ok(alpha.run(['start', id])); ok(alpha.run(['checkpoint', id, 'work']));
+  let child;
+  split(t, () => ok(alpha.run(['job', 'done', id, 'all of it'])), () => { child = ok(owner.run(['job', 'new', '--area', 'development', 'Late child', '--parent', id])).id; });
+  const open = head(alpha);
+  const refused = alpha.run(['job', 'done', id, 'again']);
+  assert.match(refused.stdout + refused.stderr, new RegExp(`has open child jobs: ${child}`));
+  mergeSide(alpha);
+  assert.match(mergeFound(alpha, open), SPLIT);
+  // The same in an octopus, with a code branch as the third head.
+  alpha.git('reset', '-q', '--hard', open);
+  alpha.git('checkout', '-q', '-b', 'code', open); note(alpha, 'code.md', id); alpha.git('checkout', '-q', 'main');
+  mergeSide(alpha, () => {}, ['side', 'code']);
+  assert.match(mergeFound(alpha, open), SPLIT);
+
+  // A pipeline is read by Event: planned, so it counts as well.
+  alpha.git('reset', '-q', '--hard', open);
+  split(t, () => ok(alpha.run(['checkpoint', id, 'more'])), () => { edit(owner, 'areas/development/pipelines/site/README.md', s => s.replace('Build it', 'Build it well')); commit(owner, 'Edit the pipeline'); });
+  const piped = head(alpha);
+  mergeSide(alpha);
+  assert.match(mergeFound(alpha, piped), SPLIT);
+
+  // Merges where only one side changed any of it pass: code merged into job changes, and job changes merged into code.
+  alpha.git('reset', '-q', '--hard', piped);
+  split(t, () => note(alpha, 'late.md', id), () => ok(owner.run(['job', 'new', '--area', 'development', 'Elsewhere'])));
+  const clean = head(alpha);
+  mergeSide(alpha);
+  nothing(alpha, clean);
+  alpha.git('reset', '-q', '--hard', clean);
+  split(t, () => ok(alpha.run(['checkpoint', id, 'on the side'])), () => { edit(owner, 'code-main.md', () => 'x\n'); owner.git('add', '-A'); commit(owner, 'Owner code'); });
+  const other = head(alpha);
+  mergeSide(alpha);
+  nothing(alpha, other);
+  void beta; w.cleanup();
+});
+
+// ---- planned children match their pipeline step ----
+
+test('a planned child is what job plan writes for its step: a forged one cannot drop a gate', () => {
+  const { w, owner, alpha } = signedWorld();
+  const pipe = (name, steps) => edit(owner, `areas/development/pipelines/${name}/README.md`, () => `---\ntitle: ${name}\nsteps:\n${steps.map(s => `  - ${s}\n`).join('')}---\n`);
+  pipe('solo', ['{ id: ship, title: Ship it, gate: owner, check: "exit 1" }']);
+  pipe('full', ['{ id: build, title: Build it, check: "true" }', '{ id: look, title: Look at it, review_of: build }', '{ id: ship, title: Ship it, after: [look], gate: owner, check: "exit 1" }']);
+  owner.git('add', '-A'); commit(owner, 'Pipelines'); owner.git('push', '-q');
+  const plan = pipeline => {
+    const site = ok(owner.run(['job', 'new', '--area', 'development', '--pipeline', pipeline, `Site ${pipeline}`])).id;
+    sync(alpha); ok(alpha.run(['start', site]));
+    const before = head(alpha);
+    const made = ok(alpha.run(['job', 'plan', site])).planned;
+    nothing(alpha, before, `an honest ${pipeline} plan passes`);
+    return { site, before, planned: head(alpha), made };
+  };
+  // The honest plan's commit again, with one thing changed.
+  const forged = ({ site, before, planned }, change) => {
+    alpha.git('reset', '-q', '--hard', before);
+    alpha.git('checkout', '-q', planned, '--', '.');
+    change(); alpha.git('add', '-A'); forge(alpha, site, 'planned', 'Trial');
+    const all = trialOf(alpha, before);
+    alpha.git('reset', '-q', '--hard', planned);
+    return all;
+  };
+  const child = (p, step) => p.made.find(m => m.step === step).path;
+  const solo = plan('solo');
+  assert.match(forged(solo, () => touch(alpha, child(solo, 'ship'), { gate: 'none', review: 'none', check: 'none' })),
+    /step ship of \S+solo\/README\.md gives gate owner, not none; review owner, not none; check exit 1, not none/);
+  assert.match(forged(solo, () => touch(alpha, child(solo, 'ship'), { step: 'nowhere' })), /step nowhere is not a step of/);
+
+  const full = plan('full');
+  for (const [step, field, value] of [['build', 'check', 'none'], ['build', 'review', 'none'], ['look', 'review_of', 'none'], ['ship', 'depends_on', 'none'], ['ship', 'gate', 'ship']])
+    assert.match(forged(full, () => touch(alpha, child(full, step), { [field]: value })), new RegExp(`step ${step} of \\S+ gives ${field} .+, not ${value}`), `${step} ${field}`);
+  assert.match(forged(full, () => touch(alpha, child(full, 'look'), { step: 'ship' })), /step ship is given two jobs/);
+  // A child that waits on a step the commit leaves out.
+  assert.match(forged(full, () => fs.rmSync(path.join(alpha.space, child(full, 'look')))), /step ship waits on step look, which has no job/);
+  // A second child for a step already planned.
+  const n = Number(alpha.read('.solos/next-id'));
+  const at = head(alpha);
+  edit(alpha, `areas/development/jobs/T${n}-again.md`, () => set(alpha.read(child(full, 'ship')), { id: `T${n}` }));
+  edit(alpha, '.solos/next-id', () => `${n + 1}\n`); alpha.git('add', '-A'); forge(alpha, full.site, 'planned', 'Trial');
+  assert.match(trialOf(alpha, at), new RegExp(`step ship already has a job, ${full.made.find(m => m.step === 'ship').id}`));
+  alpha.git('reset', '-q', '--hard', at);
+  // A pipeline that gained a step is planned again, and passes.
+  sync(owner); edit(owner, 'areas/development/pipelines/full/README.md', s => s.replace(/---\n$/, '  - { id: after, title: Afterwards, after: [ship], review_of: build }\n---\n')); commit(owner, 'A new step'); owner.git('push', '-q'); sync(alpha);
+  const grown = head(alpha);
+  assert.equal(ok(alpha.run(['job', 'plan', full.site])).planned.length, 1);
+  nothing(alpha, grown);
+  w.cleanup();
+});
+
+test('gate-failed and escalated add exactly one (gate) line', () => {
+  const { w, alpha, id, file, base, twice } = heldWithGate();
+  const lines = n => stampLine('alpha@m1', 'gate').repeat(n);
+  const esc = n => {
+    alpha.git('reset', '-q', '--hard', twice);
+    touch(alpha, file, { status: 'waiting', waiting_on: 'owner', claim_session: 'handoff' }, lines(n));
+    forge(alpha, id, 'escalated', 'Trial');
+    return trialOf(alpha, base);
+  };
+  assert.match(esc(3), /gets 3 \(gate\) lines; a failed check adds one/);
+  assert.match(esc(0), /gets 0 \(gate\) lines/);
+  assert.equal(esc(1), '', 'the third failure escalates');
+  const fresh = ok(alpha.run(['job', 'new', '--area', 'development', 'Checked', '--start', '--check', 'exit 1'])).id;
+  ok(alpha.run(['checkpoint', fresh, 'work']));
+  const f = fileOf(alpha, fresh); const mid = head(alpha);
+  for (const [n, want] of [[2, /gets 2 \(gate\) lines/], [0, /gets 0 \(gate\) lines/]]) {
+    alpha.git('reset', '-q', '--hard', mid);
+    touch(alpha, f, { updated: '2026-12-06' }, lines(n)); forge(alpha, fresh, 'gate-failed', 'Trial');
+    assert.match(trialOf(alpha, mid), want);
+  }
+  w.cleanup();
+});
