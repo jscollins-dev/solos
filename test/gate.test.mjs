@@ -84,8 +84,14 @@ test('the count starts again after the owner answers, and after the owner return
   assert.equal(a.run(['job', 'done', id, 'x']).json.escalated, true);
 
   // Return: a review job whose check fails is stopped the same way, and a return starts the count again.
-  const rid = ok(a.run(['job', 'new', '--area', 'development', 'Reviewed', '--start', '--review', '--check', 'true'])).id;
+  // It fails twice first, so two failures are on the job when it is returned.
+  const rid = ok(a.run(['job', 'new', '--area', 'development', 'Reviewed', '--start', '--review', '--check', 'exit 1'])).id;
   checkpoint(a, rid, 'work');
+  assert.equal(a.run(['job', 'done', rid, 'x']).json.round, 1);
+  assert.equal(a.run(['job', 'done', rid, 'x']).json.round, 2);
+  o.git('pull', '-q', '--rebase');
+  ok(o.run(['job', 'edit', rid, '--check', 'true']));
+  a.git('pull', '-q', '--rebase');
   assert.equal(ok(a.run(['job', 'done', rid, 'x'])).status, 'review');
   o.git('pull', '-q', '--rebase');
   ok(o.run(['job', 'edit', rid, '--check', 'exit 1']));
@@ -186,7 +192,12 @@ test('a failing check that prints nothing still stops, and a secret it prints is
 });
 
 test('a job reopened after done starts a fresh count', () => {
-  const { w, a, o, id } = started('exit 0');
+  const { w, a, o, id } = started('exit 1');
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 1);
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 2);
+  o.git('pull', '-q', '--rebase');
+  ok(o.run(['job', 'edit', id, '--check', 'exit 0']));
+  a.git('pull', '-q', '--rebase');
   ok(a.run(['job', 'done', id, 'Finished']));
   o.git('pull', '-q', '--rebase');
   ok(o.run(['job', 'reopen', id, 'Again']));
