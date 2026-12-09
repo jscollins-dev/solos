@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
-import { ALLOWLIST, SIGNER, ANY } from '../cli/lib/allowlist.mjs';
+import { ALLOWLIST, ANY } from '../cli/lib/allowlist.mjs';
 import { EVENTS } from '../cli/lib/events.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
@@ -48,12 +48,12 @@ test('the allowlist has one entry for every event solos writes, and none for an 
   const known = new Set(['id', 'title', 'status', 'area', 'pipeline', 'project', 'client', 'parent', 'depends_on', 'review_of', 'priority', 'review', 'model',
     'updated', 'next', 'check', 'waiting_on', 'claimed_by', 'claimed_at', 'claim_session', 'step', 'gate']);
   for (const [event, e] of Object.entries(ALLOWLIST)) {
-    const shape = Object.keys(e).filter(k => !['owner', 'add', 'move', 'nextId', 'fields', 'lines'].includes(k));
+    const shape = Object.keys(e).filter(k => !['owner', 'by', 'from', 'when', 'needs', 'add', 'move', 'nextId', 'fields', 'lines'].includes(k));
     assert.deepEqual(shape, [], `${event} has keys the checker does not read`);
     if (e.owner) { assert.deepEqual(Object.keys(e), ['owner'], `${event} is owner only and lists nothing else`); continue; }
     for (const k of [...Object.keys(e.fields || {}), ...Object.keys(e.add || {})]) assert.ok(known.has(k), `${event} names ${k}, which is not a job field`);
     for (const k of ['id', 'parent', 'area', 'step', 'gate']) assert.equal(e.fields?.[k], undefined, `${event} may change ${k} of an existing job`);
-    for (const spec of Object.values(e.fields || {})) assert.ok(spec === ANY || spec === SIGNER || Array.isArray(spec));
+    for (const spec of Object.values(e.fields || {})) assert.ok(spec === ANY || typeof spec === 'symbol' || typeof spec === 'object');
     assert.ok(e.lines !== undefined && e.fields !== undefined, `${event} says which fields and lines it may touch`);
   }
   assert.deepEqual(Object.keys(ALLOWLIST).filter(k => ALLOWLIST[k].add).sort(), ['created', 'planned']);
@@ -396,4 +396,333 @@ test('near misses pass: a merge commit, and solos commits next to hand work by t
   assert.equal(alpha.git('rev-list', '--merges', '--count', `${base}..HEAD`), '1');
   assert.deepEqual(found(alpha, base), []);
   w.cleanup();
+});
+
+// ---- preconditions and merges ----
+
+const STATUSES = ['open', 'in-progress', 'waiting', 'blocked', 'review', 'done', 'dropped'];
+const set = (text, fields) => Object.entries(fields).reduce((s, [k, v]) => s.replace(new RegExp(`^${k}: .*$`, 'm'), `${k}: ${v}`), text);
+const stampLine = (who, kind, text = 'x') => `- 2026-12-05 10:00 ${who}${kind ? ` (${kind})` : ''}: ${text}\n`;
+const fileOf = (m, id) => m.git('ls-files', `*/${id}-*.md`);
+const touch = (m, f, fields, extra = '') => edit(m, f, s => set(s, fields) + extra);
+const ownerSets = (owner, f, fields, extra = '') => { touch(owner, f, fields, extra); commit(owner, 'Set up the case by hand'); owner.git('push', '-q'); };
+// What `solos check --commits` says about the commits named `Trial` since `base`.
+const trialOf = (m, base) => found(m, base).filter(l => l.startsWith('Trial ')).join('\n');
+const nothing = (m, base, msg) => assert.deepEqual(found(m, base), [], msg);
+
+test('item 1: a non-owner merge may not change job files or next-id beyond what its parents hold', () => {
+  const { w, alpha, id, other, file, base, twice } = heldWithGate();
+  const merge = (change, via, { stale } = {}) => {
+    alpha.git('reset', '-q', '--hard', twice);
+    alpha.git('branch', '-q', '-f', 'side', stale || twice);
+    alpha.git('checkout', '-q', 'side');
+    edit(alpha, 'side.md', () => 'side\n'); alpha.git('add', 'side.md'); commit(alpha, `Side work\n\nJob: ${id}`);
+    alpha.git('checkout', '-q', 'main');
+    edit(alpha, 'main.md', () => 'main\n'); alpha.git('add', 'main.md'); commit(alpha, `Main work\n\nJob: ${id}`);
+    gitAs(alpha, ['merge', '-q', '--no-ff', '--no-commit', 'side']);
+    change();
+    alpha.git('add', '-A');
+    commit(alpha, via ? `Trial ${id}\n\nJob: ${id}\nEvent: checkpoint\nExecutor: alpha@m1\nVia: solos` : `Trial ${id}`);
+    return trialOf(alpha, base);
+  };
+  const gates = () => edit(alpha, file, s => set(s, { check: 'none', parent: other }).split('\n').filter(l => !/\(gate\)/.test(l)).join('\n'));
+  const solosMerge = merge(gates, true);
+  assert.match(solosMerge, /is a merge commit that says Via: solos/);
+  assert.match(solosMerge, new RegExp(`is a merge that changes ${file} beyond what its parents hold`));
+  assert.match(merge(gates, false), new RegExp(`is a merge that changes ${file} beyond`));
+  // Issue #31's route inside a merge: park the job, add a fresh one under its name.
+  const park = () => {
+    const text = alpha.read(file);
+    fs.mkdirSync(path.join(alpha.space, 'parked'), { recursive: true });
+    alpha.git('mv', file, `parked/${path.basename(file)}`);
+    edit(alpha, file, () => fresh(text, other));
+  };
+  assert.match(merge(park, false), new RegExp(`is a merge that changes ${file} beyond`));
+  assert.match(merge(() => edit(alpha, '.solos/next-id', () => '99\n'), false), /is a merge that changes \.solos\/next-id beyond/);
+  // Taking one parent's older copy of a job (before the gate lines) is also a change of the merge's own.
+  const before = alpha.git('rev-parse', `${twice}~2`);
+  assert.match(merge(() => alpha.git('checkout', '-q', 'side', '--', file), false, { stale: before }), new RegExp(`is a merge that changes ${file} beyond`));
+  // Hand merges that leave job files as their parents give them pass, including one whose sides differ in a job file.
+  merge(() => {}, false);
+  nothing(alpha, base);
+  merge(() => {}, false, { stale: before });
+  nothing(alpha, base, 'a merge of an older branch keeps the newer job file');
+  w.cleanup();
+});
+
+test('item 2: review cannot be skipped with events the list allows', () => {
+  const { w, owner, alpha } = signedWorld();
+  const id = ok(alpha.run(['job', 'new', '--area', 'development', 'Reviewed', '--start', '--review'])).id;
+  ok(alpha.run(['checkpoint', id, 'work']));
+  const file = fileOf(alpha, id); const start = head(alpha);
+  const finish = (event, kind) => {
+    const to = path.join(path.dirname(file), 'done', path.basename(file));
+    fs.mkdirSync(path.join(alpha.space, path.dirname(to)), { recursive: true });
+    alpha.git('mv', file, to);
+    touch(alpha, to, { status: 'done', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }, stampLine('alpha@m1', kind));
+    alpha.git('add', '-A'); forge(alpha, id, event, 'Trial');
+    return trialOf(alpha, start);
+  };
+  assert.notEqual(alpha.run(['job', 'approve', id]).code, 0);
+  assert.match(finish('done', 'done'), /Event: done on \S+, whose review is owner; it applies only where review is none/);
+  // A2: in review, the holder approves it.
+  alpha.git('reset', '-q', '--hard', start);
+  ok(alpha.run(['job', 'done', id, 'ready']));
+  const inReview = head(alpha);
+  const to = path.join(path.dirname(file), 'done', path.basename(file));
+  fs.mkdirSync(path.join(alpha.space, path.dirname(to)), { recursive: true });
+  alpha.git('mv', file, to);
+  touch(alpha, to, { status: 'done', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }, stampLine('alpha@m1', 'approved'));
+  alpha.git('add', '-A'); forge(alpha, id, 'approved', 'Trial');
+  assert.match(trialOf(alpha, inReview), /Event: approved on \S+ by alpha@m1; only the job's reviewer may/);
+  // A3: the holder turns review off under Event: edited.
+  alpha.git('reset', '-q', '--hard', inReview);
+  assert.notEqual(alpha.run(['job', 'edit', id, '--no-review']).code, 0);
+  touch(alpha, file, { review: 'none' }); forge(alpha, id, 'edited', 'Trial');
+  assert.match(trialOf(alpha, inReview), /sets review of \S+ to none; Event: edited sets it to the owner only/);
+  // Turning it on stays the holder's, as `job edit --review` allows.
+  alpha.git('reset', '-q', '--hard', inReview);
+  const plain = ok(alpha.run(['job', 'new', '--area', 'development', 'Plain', '--start'])).id;
+  const mid = head(alpha);
+  ok(alpha.run(['job', 'edit', plain, '--review']));
+  nothing(alpha, mid);
+  void owner; w.cleanup();
+});
+
+test('item 3: escalated and review go to the supervisor or the owner, nobody else', () => {
+  const { w, owner, alpha, beta } = signedWorld();
+  const p = ok(alpha.run(['job', 'new', '--area', 'development', 'Parent', '--start'])).id;
+  const c = ok(alpha.run(['job', 'new', '--area', 'development', 'Child', '--parent', p, '--review', '--check', 'exit 1'])).id;
+  sync(beta); ok(beta.run(['start', c])); ok(beta.run(['checkpoint', c, 'work']));
+  const f = fileOf(beta, c);
+  for (let i = 0; i < 2; i++) assert.equal(beta.run(['job', 'done', c, 'x']).code, 1);
+  const twice = head(beta);
+  touch(beta, f, { status: 'waiting', waiting_on: 'gamma@m3', claim_session: 'handoff' }, stampLine('beta@m2', 'gate'));
+  forge(beta, c, 'escalated', 'Trial');
+  assert.match(trialOf(beta, twice), /sets waiting_on of \S+ to gamma@m3; Event: escalated sets it to the job's supervisor/);
+  beta.git('reset', '-q', '--hard', twice);
+  ok(beta.run(['job', 'edit', c, '--status', 'blocked', '--waiting-on', 'a thing']));
+  ok(beta.run(['job', 'edit', c, '--status', 'in-progress']));
+  const mid = head(beta);
+  touch(beta, f, { status: 'review', review: 'gamma@m3' }, stampLine('beta@m2', 'done'));
+  forge(beta, c, 'review', 'Trial');
+  assert.match(trialOf(beta, mid), /sets review of \S+ to gamma@m3; Event: review sets it to the owner for a gate job/);
+  // The honest third failure goes to the parent's holder.
+  beta.git('reset', '-q', '--hard', mid);
+  assert.equal(beta.run(['job', 'done', c, 'x']).json.waiting_on, 'alpha@m1');
+  nothing(beta, twice);
+  void owner; w.cleanup();
+});
+
+test('item 4: a history line is judged wherever it sits in the body', () => {
+  const { w, alpha, id, file, base, twice } = heldWithGate();
+  const trial = change => {
+    alpha.git('reset', '-q', '--hard', twice);
+    edit(alpha, file, change); forge(alpha, id, 'checkpoint', 'Trial');
+    return trialOf(alpha, base);
+  };
+  const forged = stampLine('alpha@m1', 'approved') + stampLine('owner@m0', 'note');
+  const renamed = trial(s => s.replace('## Checkpoints', '## Checkpoints (old)') + forged);
+  assert.match(renamed, /adds a \(approved\) line to \S+, which Event: checkpoint may not/);
+  assert.match(renamed, /adds a \(note\) line to \S+, which Event: checkpoint may not/);
+  // Above the section, under the goal.
+  const inGoal = trial(s => s.replace('## Goal\n', `## Goal\n\n${stampLine('owner@m0', null)}`));
+  assert.match(inGoal, /changes earlier history lines of|in the name of owner@m0/);
+  w.cleanup();
+});
+
+// Every entry with a `by`, `from` or `when`, forged from the wrong status, by the wrong signer and with the wrong field.
+// beta holds the parent, so the people rules let beta through and what refuses is the entry itself.
+test('every precondition in the list refuses the wrong status, the wrong signer and the wrong field', () => {
+  const { w, owner, alpha, beta } = signedWorld();
+  const p = ok(alpha.run(['job', 'new', '--area', 'development', 'Parent'])).id;
+  const c = ok(alpha.run(['job', 'new', '--area', 'development', 'Child', '--parent', p])).id;
+  sync(beta); ok(beta.run(['start', p]));
+  sync(owner);
+  const file = fileOf(owner, c);
+  const held = { claimed_by: 'alpha@m1', claimed_at: '2026-12-05T08:00:00.000Z', claim_session: 'abc' };
+  // Fields under which alpha is who the role names.
+  const fits = role => ({ ...held, ...(role === 'reviewer' ? { review: 'alpha@m1' } : {}), ...(role === 'asked' ? { claimed_by: 'beta@m2', waiting_on: 'alpha@m1' } : {}) });
+  const covered = [];
+  const trial = (m, event, fields, re, what) => {
+    sync(owner); ownerSets(owner, file, { status: 'in-progress', review: 'none', check: 'none', pipeline: 'none', waiting_on: 'none', ...held, ...fields }, stampLine('owner@m0', null, `${event} ${what} ${covered.length}`));
+    sync(alpha, beta);
+    const base = head(m);
+    // planned judges the Job: job, which here is the child itself.
+    touch(m, file, { updated: '2026-12-06' }); forge(m, c, event, 'Trial');
+    assert.match(trialOf(m, base), re, `${event}: ${what}`);
+    m.git('reset', '-q', '--hard', base);
+    covered.push(`${event} ${what}`);
+  };
+  for (const [event, e] of Object.entries(ALLOWLIST)) {
+    if (e.owner || !(e.by || e.from || e.when)) continue;
+    const when = Object.fromEntries(Object.entries(e.when || {}).map(([k, v]) => [k, v === 'set' ? (k === 'review' ? 'owner' : 'x') : 'none']));
+    const good = { status: e.from?.[0] || 'in-progress', ...fits(e.by?.[0]), ...when };
+    for (const status of STATUSES.filter(s => e.from && !e.from.includes(s)))
+      trial(alpha, event, { ...good, status }, new RegExp(`Event: ${event} on \\S+, which is ${status}; it applies only`), `from ${status}`);
+    if (e.by) trial(beta, event, good, new RegExp(`Event: ${event} on \\S+ by beta@m2; only`), 'by a bystander');
+    for (const [k, v] of Object.entries(e.when || {}))
+      trial(alpha, event, { ...good, [k]: v === 'set' ? 'none' : (k === 'review' ? 'owner' : 'x') }, new RegExp(`Event: ${event} on \\S+, whose ${k} is \\S+; it applies only`), `where ${k} is wrong`);
+  }
+  const withBy = Object.keys(ALLOWLIST).filter(k => ALLOWLIST[k].by);
+  assert.equal(covered.filter(x => x.endsWith('by a bystander')).length, withBy.length);
+  assert.ok(withBy.length >= 13, 'the table lost its preconditions');
+  assert.deepEqual(Object.keys(ALLOWLIST).filter(k => !ALLOWLIST[k].owner && !ALLOWLIST[k].by), ['created', 'note'], 'only a new job and a note are anyone\'s');
+  w.cleanup();
+});
+
+test('each condition a command checks is refused when forged', () => {
+  const { w, owner, alpha, beta } = signedWorld();
+  edit(owner, 'executors.json', s => { const j = JSON.parse(s); j.executors['alpha@m1'].models = { dear: { id: 'x', expensive: true }, cheap: 'y' }; return JSON.stringify(j, null, 2) + '\n'; });
+  edit(owner, 'areas/development/pipelines/gated/README.md', () => '---\ntitle: Gated\nsteps:\n  - { id: ship, title: Ship it, gate: owner }\n---\n');
+  owner.git('add', '-A'); commit(owner, 'Models and a gated pipeline'); owner.git('push', '-q'); sync(alpha, beta);
+  const trial = (id, event, change, re, m = alpha) => {
+    const base = head(m);
+    change(); m.git('add', '-A'); forge(m, id, event, 'Trial');
+    assert.match(trialOf(m, base), re, `${event}: ${trialOf(m, base)}`);
+    m.git('reset', '-q', '--hard', base);
+  };
+  const a = ok(alpha.run(['job', 'new', '--area', 'development', 'Mine', '--start'])).id;
+  const f = fileOf(alpha, a);
+  const done = () => touch(alpha, f, { status: 'done', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' });
+  trial(a, 'done', done, /holder has no checkpoint since it claimed it/);
+  trial(a, 'released', () => touch(alpha, f, { status: 'open', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }), /has recorded nothing on \S+ since claiming it/);
+  ok(alpha.run(['checkpoint', a, 'work']));
+  const child = ok(alpha.run(['job', 'new', '--area', 'development', 'Kid', '--parent', a])).id;
+  trial(a, 'done', done, new RegExp(`has open child jobs: ${child}`));
+  trial(a, 'edited', () => touch(alpha, f, { model: 'dear' }), /sets model of \S+ to dear; Event: edited sets it to a model that is not expensive/);
+  trial(a, 'edited', () => touch(alpha, f, { priority: '0' }), /sets priority of \S+ to 0/);
+  trial(a, 'edited', () => touch(alpha, f, { status: 'waiting' }), /would be waiting with waiting_on none/);
+  trial(a, 'handoff', () => touch(alpha, f, { claimed_by: 'gamma@m3', claim_session: 'handoff' }, stampLine('alpha@m1', 'handoff to gamma@m3')), /sets claimed_by of \S+ to gamma@m3; Event: handoff sets it to another executor/);
+  trial(a, 'handoff', () => touch(alpha, f, { claimed_by: 'nobody@x', claim_session: 'handoff' }), /Event: handoff sets it to another executor/);
+  // The gate: neither a failure count that should have escalated, nor an early escalation.
+  const g = ok(alpha.run(['job', 'new', '--area', 'development', 'Checked', '--start', '--check', 'exit 1'])).id;
+  ok(alpha.run(['checkpoint', g, 'work'])); const gf = fileOf(alpha, g);
+  trial(g, 'escalated', () => touch(alpha, gf, { status: 'waiting', waiting_on: 'owner', claim_session: 'handoff' }, stampLine('alpha@m1', 'gate')), /has failed 1 times, not 3/);
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', g, 'x']).code, 1);
+  trial(g, 'gate-failed', () => touch(alpha, gf, {}, stampLine('alpha@m1', 'gate')), /has failed 3 times, so it escalates/);
+  // A job escalated again waits on the owner although an older answer is in its history.
+  assert.equal(alpha.run(['job', 'done', g, 'x']).code, 1);
+  sync(owner); ok(owner.run(['job', 'answer', g, 'go on', '--no-start'])); sync(alpha); ok(alpha.run(['resume', g]));
+  for (let i = 0; i < 3; i++) assert.equal(alpha.run(['job', 'done', g, 'x']).code, 1);
+  trial(g, 'edited', () => touch(alpha, gf, { status: 'in-progress', waiting_on: 'none' }), /waits on owner, who has not answered/);
+  trial(g, 'done', () => touch(alpha, gf, { status: 'done' }), /Event: done on \S+: \S+ waits on owner/);
+  // Starting: dependencies, areas, and a review of one's own work.
+  const dep = ok(owner.run(['job', 'new', '--area', 'development', 'Needs', '--depends-on', a])).id;
+  const rev = ok(owner.run(['job', 'new', '--area', 'development', 'Look at it', '--review-of', a])).id;
+  const mk = ok(owner.run(['job', 'new', '--area', 'finance', 'Money'])).id;
+  sync(alpha, beta);
+  const claim = (m, id) => () => touch(m, fileOf(m, id), { status: 'in-progress', claimed_by: m.executor, claimed_at: '2026-12-05T08:00:00.000Z', claim_session: 'abc' });
+  trial(dep, 'claimed', claim(alpha, dep), new RegExp(`waits on ${a}`));
+  trial(rev, 'claimed', claim(alpha, rev), /which alpha@m1 worked on/);
+  const gamma = w.machine('gamma@m3'); const gk = signWith(w, gamma, 'gamma');
+  sync(owner); edit(owner, 'allowed_signers', s => s + `gamma@m3 namespaces="git" ${gk}\n`); commit(owner, 'Add gamma'); owner.git('push', '-q'); sync(gamma);
+  trial(mk, 'claimed', claim(gamma, mk), /gamma@m3 may not claim finance jobs/, gamma);
+  // New jobs: what job new writes and checks.
+  const n = () => Number(gamma.read('.solos/next-id'));
+  const template = fs.readFileSync(path.join(alpha.space, fileOf(alpha, mk)), 'utf8');
+  const add = (m, fields, re, extra = s => s) => {
+    sync(m); const id = `T${Number(m.read('.solos/next-id'))}`;
+    trial(id, 'created', () => { edit(m, `areas/development/jobs/${id}-new.md`, () => extra(set(template, { id, area: 'development', ...fields }))); edit(m, '.solos/next-id', () => `${Number(id.slice(1)) + 1}\n`); }, re, m);
+  };
+  add(alpha, { review: 'gamma@m3' }, /with review gamma@m3; Event: created adds a job with review none or the owner/);
+  add(alpha, { model: 'dear' }, /with model dear/);
+  add(alpha, { parent: 'T999' }, /with parent T999; Event: created adds a job with parent none or an existing job/);
+  add(alpha, { area: 'nowhere' }, /"nowhere" is not an area/);
+  add(alpha, {}, /with gate owner/, s => s.replace('\nclaim_session:', '\ngate: owner\nclaim_session:'));
+  add(gamma, { claimed_by: 'gamma@m3', status: 'in-progress' }, /gamma@m3 may not claim development jobs/);
+  assert.ok(n() > 1);
+  // job plan: the parent's holder, a pipeline, and a gate step reviewed by the owner.
+  const site = ok(owner.run(['job', 'new', '--area', 'development', '--pipeline', 'gated', 'Site'])).id;
+  sync(alpha, beta); ok(alpha.run(['start', site])); sync(beta);
+  const before = head(alpha);
+  ok(alpha.run(['job', 'plan', site]));
+  nothing(alpha, before, 'an honest plan with a gate step passes');
+  const planned = head(alpha);
+  const kid = alpha.git('diff', '--name-only', before, planned).split('\n').find(x => /-ship-it\.md$/.test(x));
+  const forgedPlan = (m, fields, re) => {
+    sync(m); const id = `T${Number(m.read('.solos/next-id'))}`;
+    trial(site, 'planned', () => { edit(m, `areas/development/jobs/${id}-again.md`, () => set(fs.readFileSync(path.join(m.space, kid), 'utf8'), { id, ...fields })); edit(m, '.solos/next-id', () => `${Number(id.slice(1)) + 1}\n`); }, re, m);
+  };
+  forgedPlan(alpha, { review: 'none' }, /is a owner gate with no review by owner/);
+  forgedPlan(alpha, { parent: 'none' }, /with parent none; Event: planned adds a job with parent the job the Job: trailer names/);
+  forgedPlan(beta, {}, new RegExp(`Event: planned on ${site} by beta@m2; only the job's holder may`));
+  w.cleanup();
+});
+
+test('a relayed answer is refused off an owner question, and when it chooses a model', () => {
+  const { w, owner, alpha, beta } = signedWorld();
+  const id = ok(alpha.run(['job', 'new', '--area', 'development', 'Q', '--start'])).id;
+  const file = fileOf(alpha, id);
+  const relay = (fields, re) => {
+    sync(beta); const base = head(beta);
+    touch(beta, file, fields, stampLine('beta@m2', 'answer', 'relayed from owner: yes'));
+    commit(beta, `Trial ${id}\n\nJob: ${id}\nEvent: answered\nExecutor: beta@m2\nRelayed-for: owner\nVia: solos`);
+    assert.match(trialOf(beta, base), re);
+    beta.git('reset', '-q', '--hard', base);
+  };
+  relay({}, /is not waiting on owner/);
+  ok(alpha.run(['ask', id, 'which?']));
+  relay({ status: 'in-progress', waiting_on: 'none', model: 'cheap' }, /a relayed answer cannot choose a model|changes model/);
+  void owner; w.cleanup();
+});
+
+test('honest edge flows pass: reservations, a review taken back, an orchestrator, a job picked up again', () => {
+  const { w, owner, alpha, beta } = signedWorld();
+  const base = head(alpha);
+  const run = (m, ...a) => { sync(m); return ok(m.run(a), a.join(' ')); };
+  const p = run(alpha, 'job', 'new', '--area', 'development', 'Parent', '--start').id;
+  const c = run(alpha, 'job', 'new', '--area', 'development', 'Child', '--parent', p, '--check', 'true').id;
+  run(beta, 'start', c);
+  run(beta, 'ask', c, 'which?');
+  run(alpha, 'job', 'answer', c, 'left', '--no-start');
+  run(beta, 'resume', c);
+  run(beta, 'job', 'edit', c, '--review');
+  run(beta, 'checkpoint', c, 'work');
+  run(beta, 'job', 'done', c, 'ready');
+  run(beta, 'job', 'edit', c, '--status', 'in-progress');
+  run(beta, 'checkpoint', c, 'more');
+  run(beta, 'handoff', c, '--to', 'alpha@m1', 'yours');
+  run(alpha, 'resume', c);
+  run(alpha, 'job', 'drop', c, 'enough');
+  const o = run(alpha, 'job', 'new', '--area', 'development', 'Open one').id;
+  run(beta, 'job', 'edit', o, '--priority', '3', '--model', 'none');
+  run(beta, 'start', o);
+  run(beta, 'note', o, 'kept');
+  run(beta, 'end', o);
+  sync(alpha);
+  nothing(alpha, base);
+  void owner; w.cleanup();
+});
+
+// A command that gains a refusal needs its twin in the list. This cannot tell that the twin is right, only that someone
+// has to look: when a count here changes, add the twin to cli/lib/allowlist.mjs, then the count.
+test('the refusals in the job commands are the ones the list was written against', () => {
+  const dir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'cli');
+  const files = ['ask', 'checkpoint', 'end', 'handoff', 'note', 'job-answer', 'job-approve', 'job-done', 'job-drop', 'job-edit', 'job-new', 'job-plan', 'job-reopen', 'job-return', 'job-take', 'job-work', 'resume', 'start', 'next']
+    .map(f => `commands/${f}.mjs`).concat(['lib/session.mjs', 'lib/lifecycle.mjs']);
+  const counts = Object.fromEntries(files.map(f => [f, (fs.readFileSync(path.join(dir, f), 'utf8').match(/(?<!function )\b(refuse|refuseHeld|checkStatus|assert[A-Z]\w*)\(/g) || []).length]));
+  assert.deepEqual(counts, {
+    'commands/ask.mjs': 2,
+    'commands/checkpoint.mjs': 1,
+    'commands/end.mjs': 3,
+    'commands/handoff.mjs': 3,
+    'commands/job-answer.mjs': 7,
+    'commands/job-approve.mjs': 2,
+    'commands/job-done.mjs': 9,
+    'commands/job-drop.mjs': 2,
+    'commands/job-edit.mjs': 17,
+    'commands/job-new.mjs': 4,
+    'commands/job-plan.mjs': 7,
+    'commands/job-reopen.mjs': 2,
+    'commands/job-return.mjs': 3,
+    'commands/job-take.mjs': 3,
+    'commands/job-work.mjs': 11,
+    'commands/next.mjs': 3,
+    'commands/note.mjs': 0,
+    'commands/resume.mjs': 3,
+    'commands/start.mjs': 0,
+    'lib/session.mjs': 12,
+    'lib/lifecycle.mjs': 3,
+  });
 });

@@ -15,7 +15,8 @@
 //      job, with the next id from .solos/next-id, never one that existed before) or moves, which frontmatter keys it
 //      changes and to what, which history lines it adds, in its signer's name. Nothing is ever deleted. On top of that
 //      a job's frontmatter changes only if its signer held that job, holds its parent (as it stood before the commit,
-//      or as created for a new job), or is claiming a job nobody held;
+//      or as created for a new job), or is claiming a job nobody held. An entry also says from which status, by whom and
+//      on what conditions the event applies, as the command checks before it commits;
 //   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
 //      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
 //   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
@@ -27,6 +28,8 @@
 //      changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer the
 //      one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
 //      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
+// A non-owner merge is judged separately (mergeProblems): solos never makes one, so it may not say Via: solos, and the
+// job files and .solos/next-id in it must be what its parents give without an edit.
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do: it may do only what the real command for that
 // event does. The signature still says who did it.
 import fs from 'node:fs';
@@ -34,11 +37,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { git } from './git.mjs';
 import { parseTrailers } from './events.mjs';
-import { parse } from './frontmatter.mjs';
+import { parse, escapeRe } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
-import { GATE_LINE, HISTORY_LINE, RELAYED } from './proof.mjs';
-import { ALLOWLIST, valueAllowed, lineAllowed, describeSpec } from './allowlist.mjs';
+import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
+import { readiness, depIds, reviewOf, workedOn } from './deps.mjs';
+import { OPEN_STATUSES } from './jobs.mjs';
+import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -109,7 +114,12 @@ export function checkCommits(space, range) {
       const touched = OWNER_FILES.filter(f => paths.includes(f));
       if (touched.length && !owner) add(`changes ${touched.join(', ')}, which only ${space.owner} may change (signed by ${principal})`);
       else if (touched.includes('allowed_signers')) trusted = show(`${sha}:allowed_signers`) || '';
-      if (owner || merge) continue;
+      if (owner) continue;
+      if (merge) { // Rules 5 and 6 for merges.
+        if (viaSolos) add('is a merge commit that says Via: solos; solos never makes merge commits');
+        for (const p of mergeProblems(space, root, sha, parents)) add(`is a merge that changes ${p} beyond what its parents hold; only ${space.owner} may, or rebase instead`);
+        continue;
+      }
 
       // A move that also rewrites most of the body (such as a large Proof on job done) falls below git -M's threshold and
       // shows up as D + A of the same job id; pair them back into R so before and after stay together.
@@ -207,9 +217,101 @@ export function checkCommits(space, range) {
       }
       const start = problems.length;
       const idOf = p => path.basename(p).match(new RegExp(`^${space.prefix}\\d+`))?.[0];
-      // History lines are the timestamped lines from `## Checkpoints` on, where solos appends them.
-      const histOf = text => { const i = (text || '').search(/^## Checkpoints[ \t]*$/m); return i < 0 ? [] : text.slice(i).split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l)); };
+      // History lines are the timestamped lines of the body, wherever they sit: every reader of a job's history reads
+      // the whole body, so a line outside `## Checkpoints` counts the same.
+      const histOf = text => (text ? parse(text).body : '').split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l));
       const sub = d => (['done', 'dropped'].includes(path.basename(d)) ? path.basename(d) : '');
+      // The preconditions of the event's entry, judged on the repo as it was before the commit.
+      const was_ = parent ? tree(space, root, parent) : null;
+      const supervisorOf = data => {
+        const h = data?.parent && data.parent !== 'none' ? holderOf(was_.job(data.parent)?.data) : null;
+        return h && !space.isOwner(h) && h !== data.claimed_by ? h : space.owner;
+      };
+      const mayClaim = (who, area) => space.isOwner(who) || !!was_.executors[who]?.areas?.some(a => a === '*' || a === area);
+      const otherWorker = (data, who) => { const r = reviewOf(data); const work = r && was_.job(r); return !work || space.isOwner(who) || !workedOn(work, who); };
+      const expensive = name => Object.values(was_.executors).some(e => e.models?.[name]?.expensive);
+      // Whether `value` meets one spec; `before` is the job before the commit (null for a new one), `now` after it.
+      const meets = (spec, value, before, now) => {
+        if (spec === ABSENT) return value === undefined;
+        if (value === undefined) return false;
+        if (spec === ANY) return true;
+        if (Array.isArray(spec)) return spec.some(s => meets(s, value, before, now));
+        if (typeof spec === 'object') return Object.hasOwn(spec, value) && spec[value].includes(before?.status);
+        if (spec === SIGNER) return value === principal;
+        if (spec === OWNER_NAME) return value === space.owner;
+        if (spec === SUPERVISOR) return value === supervisorOf(before);
+        if (spec === REVIEWER) return value === (['owner', 'ship'].includes(before?.gate) ? space.owner : supervisorOf(before));
+        if (spec === WORKER) return value !== principal && mayClaim(value, now.area) && otherWorker(now, value);
+        if (spec === CHEAP) return value === 'none' || !expensive(value);
+        if (spec === PARENT) return value === 'none' || !!was_.job(value);
+        if (spec === JOB) return value === t.job;
+        return spec === value;
+      };
+      const may = (role, d) => {
+        const mine = holderOf(d) === principal; const free = !holderOf(d) && d.status === 'open';
+        if (role === 'holder') return mine;
+        if (role === 'worker') return mine && d.claim_session !== 'handoff';
+        if (role === 'editor') return mine || (free && mayClaim(principal, d.area));
+        if (role === 'claimer') return free || (mine && d.claim_session === 'handoff');
+        if (role === 'reviewer') return d.review === principal;
+        return relayOk || d.waiting_on === principal; // asked
+      };
+      const ROLES = { holder: 'the job\'s holder', worker: 'the holder, once it has started the job', editor: 'the holder, or one who may claim an open job',
+        claimer: 'one starting an open job or its own reservation', reviewer: 'the job\'s reviewer', asked: 'the one the job waits on' };
+      // Why a named condition does not hold, or null. `before` is the job before, `after` after (null for a new job).
+      const unmet = (need, { before, after, beforeText, afterText, file, id }) => {
+        if (need === 'checkpoint') return checkpointed(root, parent, id, before) ? null : `${id}'s holder has no checkpoint since it claimed it`;
+        if (need === 'no-open-children') { const open = was_.children(id).filter(j => OPEN_STATUSES.includes(j.data.status)); return open.length ? `${id} has open child jobs: ${open.map(j => j.data.id).join(', ')}` : null; }
+        if (need === 'not-awaiting') return waitsOnPerson(space, before) && before.waiting_on !== principal ? `${id} waits on ${before.waiting_on}` : null;
+        if (need === 'answered-first') {
+          if (!waitsOnPerson(space, before) || before.waiting_on === principal || (after.status === before.status && after.waiting_on === before.waiting_on)) return null;
+          const asked = Math.max(-1, ...historyLines(beforeText, 'question'), ...historyLines(beforeText, 'gate'));
+          return historyLines(beforeText, 'answer').some(i => i > asked) ? null : `${id} waits on ${before.waiting_on}, who has not answered`;
+        }
+        if (need === 'waits-consistent') {
+          if (after.status === before.status && after.waiting_on === before.waiting_on) return null;
+          const waits = ['waiting', 'blocked'].includes(after.status);
+          return waits === (!!after.waiting_on && after.waiting_on !== 'none') ? null : `${id} would be ${after.status} with waiting_on ${after.waiting_on}`;
+        }
+        if (need === 'may-claim') return mayClaim(principal, before.area) ? null : `${principal} may not claim ${before.area} jobs`;
+        if (need === 'may-claim-new') {
+          if (!was_.areas.includes(after.area)) return `"${after.area}" is not an area of ${space.name}`;
+          return holderOf(after) && !mayClaim(principal, after.area) ? `${principal} may not claim ${after.area} jobs` : null;
+        }
+        if (need === 'other-worker') return otherWorker(before, principal) ? null : `${id} reviews ${reviewOf(before)}, which ${principal} worked on`;
+        if (need === 'ready') {
+          if (before.status !== 'open') return null;
+          const ids = [...depIds(before), ...(reviewOf(before) ? [reviewOf(before)] : [])];
+          const r = readiness(before, new Map(ids.map(i => [i, was_.job(i)?.data.status])));
+          return r.ready ? null : `${id} waits on ${r.waiting.map(d => d.id).join(', ')}`;
+        }
+        if (need === 'trace') return traced(root, parent, file, before, principal) ? null : `${principal} has recorded nothing on ${id} since claiming it`;
+        if (need === 'relayed-limits') {
+          if (!t.relayedFor) return null;
+          if (!['waiting', 'blocked'].includes(before.status) || !(before.waiting_on === space.owner || space.isOwner(before.waiting_on))) return `${id} is not waiting on ${space.owner}`;
+          return after.model === before.model ? null : 'a relayed answer cannot choose a model';
+        }
+        if (need === 'rounds-left' || need === 'rounds-spent') {
+          const n = gateFailures(parse(afterText).body, { isOwner: x => space.isOwner(x), isRelay: x => was_.relays.includes(x), supervisor: supervisorOf(before) });
+          if (need === 'rounds-left') return n < GATE_ROUNDS ? null : `${id} has failed ${n} times, so it escalates`;
+          return n >= GATE_ROUNDS ? null : `${id} has failed ${n} times, not ${GATE_ROUNDS}`;
+        }
+        if (need === 'gate-reviewed') return after.gate && after.gate !== 'none' && after.review !== space.owner ? `${after.id} is a ${after.gate} gate with no review by ${space.owner}` : null;
+        throw new Error(`allowlist names an unknown condition: ${need}`);
+      };
+      // Whether the entry applies to this job at all: who, from which status, with which fields, and its conditions.
+      const preconditions = (ctx, name) => {
+        const { before } = ctx;
+        if (listed.from && !listed.from.includes(before.status)) return add(`${ev} on ${name}, which is ${before.status}; it applies only to a job that is ${listed.from.join(' or ')}`);
+        if (listed.by && !listed.by.some(r => may(r, before))) return add(`${ev} on ${name} by ${principal}; only ${listed.by.map(r => ROLES[r]).join(' or ')} may`);
+        for (const [k, want] of Object.entries(listed.when || {}))
+          if ((before[k] && before[k] !== 'none' ? 'set' : 'none') !== want) return add(`${ev} on ${name}, whose ${k} is ${before[k] ?? 'none'}; it applies only where ${k} is ${want}`);
+        for (const need of listed.needs || []) {
+          if (['may-claim-new', 'gate-reviewed'].includes(need)) continue; // judged on the job added
+          const why = unmet(need, ctx);
+          if (why) add(`${ev} on ${name}: ${why}`);
+        }
+      };
       const checkListed = c => {
         if (c.to === NEXT_ID) return listed.nextId ? undefined : add(`changes ${NEXT_ID}, which ${ev} may not`);
         if (c.st === 'D') return add(`deletes job file ${c.from}; solos never deletes jobs`);
@@ -222,11 +324,16 @@ export function checkCommits(space, range) {
           if (!listed.add) return add(`adds job file ${c.to}, which ${ev} may not; only a new job is added, by created or planned`);
           if (after?.id !== idOf(c.to)) add(`adds ${c.to} with id ${after?.id}, not the id in its name`);
           for (const [k, spec] of Object.entries(listed.add))
-            if (!valueAllowed(spec, after?.[k], principal)) add(`adds ${c.to} with ${k} ${after?.[k]}; ${ev} adds a job with ${k} ${describeSpec(spec)}`);
+            if (!meets(spec, after?.[k], null, after)) add(`adds ${c.to} with ${k} ${after?.[k]}; ${ev} adds a job with ${k} ${describeSpec(spec)}`);
+          for (const need of ['may-claim-new', 'gate-reviewed'].filter(n => listed.needs?.includes(n))) {
+            const why = unmet(need, { after });
+            if (why) add(`adds ${c.to}, but ${why}`);
+          }
           if (histOf(afterText).length) add(`adds ${c.to} with history lines already in it`);
           return;
         }
         if (idOf(c.to) !== t.job) add(`changes ${c.to}, but the Job: trailer names ${t.job || 'no job'}; ${ev} changes that job only`);
+        else if (!listed.add) preconditions({ before, after, beforeText, afterText, file: c.from, id: t.job }, c.to);
         if (c.st === 'R') {
           const [df, dt] = [path.dirname(c.from), path.dirname(c.to)];
           const top = d => (sub(d) ? path.dirname(d) : d);
@@ -238,7 +345,9 @@ export function checkCommits(space, range) {
         for (const k of Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]))) {
           const spec = listed.fields?.[k];
           if (spec === undefined) add(`changes ${k} of ${c.to}, which ${ev} may not`);
-          else if (!valueAllowed(spec, after?.[k], principal)) add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${describeSpec(spec)} only`);
+          else if (!meets(spec, after?.[k], before, after))
+            add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${typeof spec === 'object' && !Array.isArray(spec)
+              ? `${Object.keys(spec).join(' or ')} only (${Object.entries(spec).map(([to, from]) => `${to} from ${from.join(' or ')}`).join(', ')})` : `${describeSpec(spec)} only`}`);
         }
         const was = histOf(beforeText); const now = histOf(afterText);
         if (was.some((l, i) => now[i] !== l)) add(`changes earlier history lines of ${c.to}`);
@@ -269,6 +378,12 @@ export function checkCommits(space, range) {
         judge(c);
         if (listed && problems.length === before) checkListed(c);
       }
+      // An event that adds jobs under another one (planned) has its preconditions on that job, changed or not.
+      if (listed?.add && listed.by) {
+        const job = was_?.job(t.job);
+        if (!job) add(`${ev}, but the Job: trailer names ${t.job || 'no job'}, which does not exist`);
+        else preconditions({ before: job.data, id: t.job }, t.job);
+      }
       if (listed) checkNewIds();
       if (refusedEvent && problems.length === start) add(refusedEvent);
     }
@@ -276,6 +391,64 @@ export function checkCommits(space, range) {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   return { checked: shas.length, problems };
+}
+
+// The space as it was in the tree at `rev`: its jobs, executors, areas and relays.
+function tree(space, root, rev) {
+  const show = file => git(root, ['show', `${rev}:${file}`], { allowFail: true });
+  const json = file => { try { return JSON.parse(show(file) || '{}'); } catch { return {}; } };
+  let files; const list = () => (files ||= git(root, ['ls-tree', '-r', '--name-only', rev]).split('\n').filter(f => isJobPath(space, f)));
+  const load = file => ({ file, ...parse(show(file)) });
+  const spaceJson = json('space.json');
+  return {
+    executors: json('executors.json').executors || {}, areas: spaceJson.areas || [], relays: spaceJson.relays || [],
+    job: id => { const f = id && list().find(x => new RegExp(`^${id}(-[^/]*)?\\.md$`).test(path.basename(x))); return f ? load(f) : null; },
+    children: id => (git(root, ['grep', '-l', '-E', `^parent: ${id}$`, rev], { allowFail: true }) || '').split('\n').filter(Boolean)
+      .map(l => l.slice(l.indexOf(':') + 1)).filter(f => isJobPath(space, f)).map(load).filter(j => j.data.parent === id),
+  };
+}
+
+// Whether the job's holder has a checkpoint commit since its claim, in the history up to `rev` (job done's test).
+function checkpointed(root, rev, id, data) {
+  const since = Date.parse(data.claimed_at);
+  return (git(root, ['log', '--format=%cI%x1f%B%x1e', rev], { allowFail: true }) || '').split('\x1e').some(r => {
+    const [date, body = ''] = r.split('\x1f'); const t = parseTrailers(body);
+    return t.via === 'solos' && t.event === 'checkpoint' && t.job === id && t.executor === data.claimed_by && Date.parse(date.trim()) >= since;
+  });
+}
+
+// Whether `who` has written a checkpoint, note or question on the job since the claim it holds (solos end's test).
+function traced(root, rev, file, data, who) {
+  const logs = text => text.split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l));
+  const out = git(root, ['log', '--follow', '--name-only', '--format=@@%H', rev, '--', file], { allowFail: true }) || '';
+  let base = null;
+  for (const chunk of out.split('@@').filter(Boolean)) {
+    const [hash, ...names] = chunk.split('\n').filter(Boolean);
+    const text = git(root, ['show', `${hash}:${names[names.length - 1]}`], { allowFail: true });
+    if (text === null) break;
+    const v = parse(text);
+    if (v.data.claimed_at !== data.claimed_at || v.data.claimed_by !== data.claimed_by) break;
+    base = v;
+  }
+  const now = logs(parse(git(root, ['show', `${rev}:${file}`])).body);
+  const mine = new RegExp(`^- \\S+ \\S+ ${escapeRe(who)}( \\((note|question)\\))?: `);
+  return (base ? now.slice(logs(base.body).length) : now).some(l => mine.test(l));
+}
+
+// The job files and .solos/next-id that a merge holds otherwise than its parents give them: a file only one side
+// changed since the merge base takes that side's version, one nobody changed keeps the base's. Two different changes
+// to one file need an edit, which is a change of the merge's own. Taking one side's older copy is one too.
+function mergeProblems(space, root, sha, parents) {
+  const names = parents.flatMap(p => git(root, ['diff-tree', '-r', '--no-renames', '--name-only', '-z', p, sha]).split('\0'));
+  const files = [...new Set(names)].filter(f => f && (f === NEXT_ID || isJobPath(space, f)));
+  if (!files.length) return [];
+  const bases = (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
+  const blob = (rev, f) => (rev && git(root, ['rev-parse', '--verify', '--quiet', `${rev}:${f}`], { allowFail: true })?.trim()) || '';
+  return files.filter(f => (bases.length ? bases : [null]).some(base => {
+    const was = blob(base, f);
+    const changed = [...new Set(parents.map(p => blob(p, f)).filter(b => b !== was))];
+    return changed.length > 1 || blob(sha, f) !== (changed.length ? changed[0] : was);
+  }));
 }
 
 // claimed_by of the job file for `id` in the tree at `sha`, or null.

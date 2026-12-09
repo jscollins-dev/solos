@@ -34,14 +34,20 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
+- A merge commit by anyone but the owner may not say `Via: solos`, nor leave a job file or `.solos/next-id` otherwise than
+  its parents give it. Rule 4 (the owner's files) does not yet see what a merge changes: see Limits.
 - A commit marked `Via: solos` is judged against one allowlist, keyed by its `Event:` (`cli/lib/allowlist.mjs`; spec:
   "The allowlist"). The entry for the event says which files it may add (only a new job, with the next id from
   `.solos/next-id`, never an id that existed) or move (never out of a `jobs/` folder, never to another name), which
   frontmatter fields it may change and to what, and which history lines it may add, in its signer's name. Anything the
-  entry does not allow is refused, an unknown or missing event is refused, and nothing deletes a job file. On top of
+  entry does not allow is refused, an unknown or missing event is refused, and nothing deletes a job file. The entry
+  also holds the command's preconditions: who may write the event (holder, reviewer, the one waited on), from which
+  status, and what the command checks first, so `done` applies only where `review` is `none`, `approved` only from the
+  reviewer on a job in review, and only the owner turns review off. On top of
   that the signer must hold the job, hold its parent (an orchestrator) as it stood before the commit, or be claiming
-  a job nobody held. `Via: solos` can be typed by hand; the list bounds a forged one to what the real command for that
-  event does, and the signature still says who made it. The owner is exempt.
+  a job nobody held. `Via: solos` can be typed by hand; the list holds a forged one to the fields, lines, moves and
+  preconditions of that event, which is not proof that the command ran (see Limits), and the signature still says who
+  made it. The owner is exempt.
 - An answer relayed for the owner comes only from an executor the owner listed as a relay, and changes only what an
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
@@ -87,6 +93,9 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   executor's `job done` (twice back to the holder, the third time to the job's supervisor); the owner is not stopped, and
   the failed proof is saved. The environment is inherited, so a test can use its usual
   credentials, and the environment itself is not copied into the job.
+- CI does not re-run a job's check, so it cannot tell a forged passing `done` (or `review`) from a real one: a holder
+  that writes the same change by hand skips the check. Review is the gate for that, since only the reviewer approves.
+- A merge commit that changes `allowed_signers`, `executors.json` or `space.json` is not caught.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.
 - The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to
