@@ -27,6 +27,17 @@ const unquote = v => (/^(["']).*\1$/.test(v) ? v.slice(1, -1) : v);
 export const pipelineRel = (area, name) => path.join('areas', area, 'pipelines', name, 'README.md');
 export const isPipelineName = s => /^[a-z0-9][a-z0-9-]*$/.test(s || '');
 
+// Why a job's pipeline keeps it from being finished, or null: it has a step that no child of the job has (a dropped child
+// counts, as for job plan), or it cannot be read. `text` is the file's, or null where there is none. A job planned from a
+// step (`step` set) only records the pipeline it came from, so it has nothing of its own to plan.
+export function unfinishedPipeline({ step, pipeline }, text, planned) {
+  if ((step && step !== 'none') || text === null) return null;
+  const p = parsePipeline(text);
+  if (p.problems.length) return `has a pipeline (${pipeline}) with problems, so its steps cannot be checked`;
+  const left = p.steps.filter(s => !planned.has(s.id)).map(s => s.id);
+  return left.length ? `has ${pipeline} steps with no job yet: ${left.join(', ')}` : null;
+}
+
 // Every pipeline file in the space, as paths relative to its root.
 export function pipelineFiles(space) {
   const out = [];

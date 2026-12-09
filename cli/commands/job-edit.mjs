@@ -54,6 +54,8 @@ export async function run(ctx) {
       // A holder may add a check to a job that has none, but not change or clear one that is set: that is the gate.
       // The supervisor is not named here: the CLI lets only the holder or the owner edit a job, so it is the owner's.
       if ('check' in f && d.check && d.check !== 'none' && f.check !== d.check) space.assertOwner(exec, 'change or clear a check that is set');
+      // A set pipeline is what binds the job to its gates, so only the owner swaps or clears it.
+      if ('pipeline' in f && d.pipeline && d.pipeline !== 'none' && String(f.pipeline) !== d.pipeline) space.assertOwner(exec, 'change or clear a pipeline that is set');
       if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
       // A holder cannot make itself the one the job waits on: it would answer its own question.
       if ('waiting-on' in f && !space.isOwner(exec) && f['waiting-on'] === exec)

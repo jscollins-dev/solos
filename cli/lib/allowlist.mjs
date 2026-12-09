@@ -38,6 +38,7 @@ export const CHEAP = Symbol('a model that is not expensive');
 export const ABSENT = Symbol('nothing: the field is not written');
 export const PARENT = Symbol('none or an existing job');
 export const JOB = Symbol('the job the Job: trailer names');
+export const FIRST = Symbol('a value where there was none');
 
 const NONE = ['none'];
 const PRIORITY = ['1', '2', '3'];
@@ -47,7 +48,7 @@ const OWNER = { owner: true };
 const LIVE = ['open', 'in-progress', 'waiting', 'blocked', 'review'];
 const FINISHABLE = ['open', 'in-progress', 'waiting', 'blocked'];
 // What `job done` checks before it commits, whichever way it ends.
-const DONE_NEEDS = ['checkpoint', 'no-open-children', 'not-awaiting'];
+const DONE_NEEDS = ['checkpoint', 'no-open-children', 'steps-planned', 'not-awaiting'];
 
 export const ALLOWLIST = {
   created: { nextId: true, fields: {}, lines: [], needs: ['may-claim-new'], add: {
@@ -66,7 +67,7 @@ export const ALLOWLIST = {
   edited: { by: ['editor'], from: LIVE, needs: ['answered-first', 'waits-consistent'], move: 'folder', lines: [], fields: {
     title: ANY, next: ANY, check: ANY, priority: PRIORITY, waiting_on: ANY, review: [OWNER_NAME], model: CHEAP,
     status: { 'in-progress': ['waiting', 'blocked', 'review'], waiting: ['in-progress'], blocked: ['in-progress'] },
-    project: ANY, client: ANY, depends_on: ANY, review_of: ANY, pipeline: ANY, updated: ANY } },
+    project: ANY, client: ANY, depends_on: ANY, review_of: ANY, pipeline: FIRST, updated: ANY } },
   released: { by: ['worker'], needs: ['trace'], fields: { status: { open: ['in-progress'] }, ...RELEASED, updated: ANY }, lines: [] },
   handoff: { by: ['worker'], fields: { claimed_by: WORKER, claimed_at: ANY, claim_session: ['handoff'], updated: ANY }, lines: ['handoff to *'] },
   review: { by: ['holder'], from: ['in-progress'], when: { review: 'set' }, needs: DONE_NEEDS, lines: ['done'],
