@@ -261,6 +261,8 @@ Routing. A child job reports to whoever holds its parent, when that is not the o
 
 `solos` commits with `SOLOS_INTERNAL=1` in the environment so the hooks know the change came through the command. That is a guardrail, not security.
 
+The job guardrails in the hooks (a `Job:` trailer with a held claim, no hand edits to job frontmatter, no job files added, moved or deleted by hand, no hand edits to `.solos/next-id`) apply only in a space this install connects: one named in `solos-config/spaces.json`. A space that is only checked out, such as a public example whose hooks are on for the leak check, is not guarded, since there is no claim in it for this install to hold. With no config, no `spaces.json`, or one that cannot be read, every space is guarded. The secret scan applies in every repo with the hooks on, and the AI co-author refusal in every space, connected or not.
+
 No commit in a space carries a `Co-Authored-By` line for an AI agent: the author and the `Executor` trailer already say who did the work. The commit-msg hook refuses one, for every executor including the owner.
 
 ### Signatures

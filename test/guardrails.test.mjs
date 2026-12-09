@@ -102,6 +102,40 @@ test('commit-msg refuses a commit without a Job trailer or claim, and accepts on
   w.cleanup();
 });
 
+test('the job guardrails skip a space this install does not connect, and stay on when spaces.json is missing', () => {
+  const w = world(); const a = withHooks(w.machine('alpha@m1'));
+  const spaces = path.join(a.config, 'spaces.json');
+  const { path: rel } = a.run(['job', 'new', '--area', 'development', 'Guarded']).json;
+
+  // Checked out but not connected: a hand commit with no job, and a frontmatter edit, go through.
+  fs.writeFileSync(spaces, JSON.stringify({ spaces: [{ name: 'other', path: '/nowhere' }] }));
+  edit(a, 'docs/guide.md', () => '# Guide\n');
+  edit(a, rel, t => t.replace('priority: 2', 'priority: 1'));
+  a.git('add', '-A');
+  let r = gitAs(a, ['commit', '-m', 'Add guide']);
+  assert.equal(r.code, 0, r.stderr);
+
+  // The secret scan and the AI co-author refusal still apply there.
+  edit(a, 'notes/keys.txt', () => `${fakeLine('github-token')}\n`);
+  a.git('add', 'notes/keys.txt');
+  r = gitAs(a, ['commit', '-m', 'Add keys']);
+  assert.notEqual(r.code, 0); assert.match(r.stderr, /looks like a secret/);
+  a.git('rm', '-q', '--cached', 'notes/keys.txt');
+  edit(a, 'docs/guide.md', t => t + 'More.\n');
+  a.git('add', 'docs/guide.md');
+  r = gitAs(a, ['commit', '-m', 'More guide\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>']);
+  assert.notEqual(r.code, 0); assert.match(r.stderr, /Co-Authored-By line for an AI agent/);
+
+  // No spaces.json, an unreadable one, or one naming this space: guarded again.
+  for (const write of [() => fs.rmSync(spaces), () => fs.writeFileSync(spaces, '{ not json'),
+    () => fs.writeFileSync(spaces, JSON.stringify({ spaces: [{ name: 'test', path: '/elsewhere' }] }))]) {
+    write();
+    r = gitAs(a, ['commit', '-m', 'More guide']);
+    assert.notEqual(r.code, 0); assert.match(r.stderr, /no `Job: <id>` trailer/);
+  }
+  w.cleanup();
+});
+
 test('solos commands still work with the hooks installed, including a concurrent rebase', async () => {
   const w = world(); const a = withHooks(w.machine('alpha@m1')); const b = withHooks(w.machine('beta@m2'));
   const [ra, rb] = await Promise.all([a.runAsync(['job', 'new', '--area', 'development', 'A']), b.runAsync(['job', 'new', '--area', 'development', 'B'])]);
