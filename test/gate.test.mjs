@@ -111,7 +111,21 @@ test('gateFailures counts only anchored gate lines since a line that ends a roun
   assert.equal(gateFailures(''), 0);
   assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed')].join('\n')), 2);
   assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed'), g('gate', 'escalated: x')].join('\n')), 3);
-  for (const k of ['answer', 'returned', 'reopened']) assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g(k, 'x'), g('gate', 'c')].join('\n')), 1, k);
+  // A restart by the owner starts the count again. The agent whose failures are counted cannot restart it itself, so
+  // its own answer, return or reopen leaves the count where it was (proof.mjs, spec: "The gate").
+  const by = (who, k, t = 'x') => `- 2026-12-05 10:00 ${who} (${k}): ${t}`;
+  const owner = { isOwner: n => n === 'owner@m0', holder: 'alpha@m1' };
+  for (const k of ['answer', 'returned', 'reopened']) {
+    assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), by('owner@m0', k), g('gate', 'c')].join('\n'), owner), 1, k);
+    assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g(k, 'x'), g('gate', 'c')].join('\n'), owner), 3, `${k} by the holder`);
+  }
+  // A relay that holds the job records the owner's answer (relayed from owner): that is the owner's restart.
+  assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g('answer', 'relayed from owner@m0: go'), g('gate', 'c')].join('\n'), owner), 1);
+  // The owner's restart counts even after the owner has written on the job (a checkpoint puts them in `met`).
+  const cp = (who, t) => `- 2026-12-05 10:00 ${who}: ${t}`;
+  assert.equal(gateFailures([g('gate', 'a'), cp('owner@m0', 'looked'), g('gate', 'b'), by('owner@m0', 'answer', 'go')].join('\n'), owner), 0);
+  // Someone who wrote on the job since the last restart cannot restart it either, even when they are not the holder now.
+  assert.equal(gateFailures([g('gate', 'a'), by('beta@m2', 'handoff to alpha@m1'), by('beta@m2', 'answer', 'self')].join('\n'), owner), 1);
   // A checkpoint, a note or a proof line that merely contains the words is not a failure.
   assert.equal(gateFailures([g('note', '(gate): check failed'), '- 2026-12-05 10:00 alpha@m1: (gate): x', '  - 2026-12-05 10:00 a (gate): x'].join('\n')), 0);
 });
@@ -335,5 +349,37 @@ test('a blocked job that fails its check a third time escalates: it becomes wait
   assert.equal(j.status, 'waiting'); assert.equal(j.waiting_on, 'owner'); assert.equal(j.claimed_by, 'alpha@m1');
   assert.equal(trailer(lastEvent(a, id), 'For'), 'owner'); assert.equal(trailer(lastEvent(a, id), 'Event'), 'escalated');
   assert.ok(ok(a.run(['inbox', '--for', 'owner'])).items.some(i => i.id === id));
+  w.cleanup();
+});
+
+// Fix round 2, Failed by 1 at the CLI: the holder cannot make itself what its job waits on, and cannot answer a job
+// that the owner has made wait on it. Either would restart the count, so the third failure still escalates.
+test('a holder cannot make itself what its job waits on, or answer a job that waits on it: the count is not restarted', () => {
+  const { w, a, o, id } = started('exit 1');
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 1);
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 2);
+  const self = a.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'alpha@m1']);
+  assert.equal(self.code, 1); assert.match(self.json.error, /alpha@m1 cannot make itself what T\d+ waits on/);
+  assert.equal(ok(a.run(['job', 'show', id])).job.status, 'in-progress');
+  o.git('pull', '-q', '--rebase');
+  ok(o.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'alpha@m1']));
+  a.git('pull', '-q', '--rebase');
+  const ans = a.run(['job', 'answer', id, 'Self-answering to reset gate', '--no-start']);
+  assert.equal(ans.code, 1); assert.match(ans.json.error, /alpha@m1 holds T\d+, so it cannot answer it/);
+  const third = a.run(['job', 'done', id, 'x']);
+  assert.equal(third.json.round, 3); assert.equal(third.json.escalated, true);
+  w.cleanup();
+});
+
+// Near miss: a review job (review_of) whose check fails is gated like any other job; its third failure goes to the owner.
+test('a review job whose check fails is gated: it escalates on the third failure like any other job', () => {
+  const { w, a, id } = started('exit 1');
+  const rv = ok(a.run(['job', 'new', '--area', 'development', 'Review of it', '--start', '--review-of', id, '--check', 'exit 1'])).id;
+  checkpoint(a, rv, 'reviewed');
+  assert.equal(a.run(['job', 'done', rv, 'x']).json.round, 1);
+  assert.equal(a.run(['job', 'done', rv, 'x']).json.round, 2);
+  const third = a.run(['job', 'done', rv, 'x']);
+  assert.equal(third.json.escalated, true); assert.equal(third.json.waiting_on, 'owner');
+  assert.equal(ok(a.run(['job', 'show', rv])).job.status, 'waiting');
   w.cleanup();
 });

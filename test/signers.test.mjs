@@ -334,3 +334,75 @@ test('the gate through solos passes CI end to end: three failures, the owner ans
   assert.equal(problems(alpha, base), '');
   w.cleanup();
 });
+
+// Fix round 2, Failed by 1: the holder makes itself the one its job waits on, and answers it. Forged with Via: solos.
+test('CI refuses a holder that waits on itself and answers its own job, and the count does not restart', () => {
+  const { w, alpha, id, base, file } = gated();
+  edit(alpha, file, s => s.replace(/^status: .*$/m, 'status: waiting').replace(/^waiting_on: .*$/m, 'waiting_on: alpha@m1'));
+  commit(alpha, `Edit ${id}: wait\n\nJob: ${id}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  edit(alpha, file, s => s.replace(/^status: .*$/m, 'status: in-progress').replace(/^waiting_on: .*$/m, 'waiting_on: none') + line('alpha@m1', 'answer', 'Self-answering to reset gate'));
+  commit(alpha, `Answer ${id}\n\nJob: ${id}\nEvent: answered\nExecutor: alpha@m1\nVia: solos`);
+  const p = problems(alpha, base);
+  assert.match(p, /makes \S+\.md wait on alpha@m1, its own signer/);
+  assert.match(p, /adds an answer to .* but only/);
+  const r = alpha.run(['job', 'done', id, 'x']);
+  assert.equal(r.json.round, 3, 'the forged answer did not restart the count');
+  assert.equal(r.json.escalated, true);
+  w.cleanup();
+});
+
+// Fix round 2, Failed by 2: the holder reviews its own job, unclaims it, returns it and reclaims it, each by a forged commit.
+test('CI refuses a holder that reviews its own job and returns it, and the count does not restart', () => {
+  const { w, alpha, id, base, file } = gated();
+  edit(alpha, file, s => s.replace(/^review: .*$/m, 'review: alpha@m1').replace(/^claimed_by: .*$/m, 'claimed_by: none'));
+  commit(alpha, `Edit ${id}: review\n\nJob: ${id}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+  assert.match(problems(alpha, base), /makes alpha@m1, the signer, the reviewer of .*; a job is never reviewed by its holder/);
+  edit(alpha, file, s => s + line('alpha@m1', 'returned', 'self-reset'));
+  commit(alpha, `Return ${id}\n\nJob: ${id}\nEvent: returned\nExecutor: alpha@m1\nVia: solos`);
+  edit(alpha, file, s => s.replace(/^claimed_by: .*$/m, 'claimed_by: alpha@m1'));
+  commit(alpha, `Claim ${id}\n\nJob: ${id}\nEvent: claimed\nExecutor: alpha@m1\nVia: solos`);
+  assert.match(problems(alpha, base), /adds a returned line to .* that only solos job return by its reviewer writes/);
+  const r = alpha.run(['job', 'done', id, 'x']);
+  assert.equal(r.json.round, 3, 'the forged return did not restart the count');
+  assert.equal(r.json.escalated, true);
+  w.cleanup();
+});
+
+// The other side of Failed by 1 and 2: legitimate flows still pass CI. A handoff between failures, then the owner answers.
+test('CI passes a handoff between failures, the owner answering the escalation, and the count starting again', () => {
+  const { w, owner, alpha, beta, a: id, base } = twoHolders();
+  ok(alpha.run(['job', 'edit', id, '--check', 'exit 1']));
+  ok(alpha.run(['checkpoint', id, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', id, 'x']).json.round, i + 1);
+  ok(alpha.run(['handoff', id, '--to', 'beta@m2', 'carry on']));
+  beta.git('pull', '-q');
+  ok(beta.run(['start', id]));
+  ok(beta.run(['checkpoint', id, 'mine']));
+  const third = beta.run(['job', 'done', id, 'x']);
+  assert.equal(third.json.round, 3, 'the count follows the job to beta');
+  assert.equal(third.json.escalated, true);
+  owner.git('pull', '-q', '--rebase');
+  ok(owner.run(['job', 'answer', id, 'Loosen the check', '--no-start']));
+  beta.git('pull', '-q');
+  assert.equal(problems(beta, base), '');
+  assert.equal(beta.run(['job', 'done', id, 'x']).json.round, 1, 'the owner answer starts the count again');
+  w.cleanup();
+});
+
+// The other side: a child escalated to its parent's holder, who answers it (the holder of the child is not the answerer).
+test('CI passes a child job escalated to its parent holder, who answers it, and the count starting again', () => {
+  const { w, alpha, beta, a: parent, base } = twoHolders();
+  const child = ok(alpha.run(['job', 'new', '--area', 'development', '--parent', parent, 'Child work', '--check', 'exit 1'])).id;
+  beta.git('pull', '-q');
+  ok(beta.run(['start', child]));
+  ok(beta.run(['checkpoint', child, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(beta.run(['job', 'done', child, 'x']).json.round, i + 1);
+  const third = beta.run(['job', 'done', child, 'x']);
+  assert.equal(third.json.escalated, true); assert.equal(third.json.waiting_on, 'alpha@m1');
+  alpha.git('pull', '-q');
+  ok(alpha.run(['job', 'answer', child, 'Loosen the check', '--no-start']));
+  beta.git('pull', '-q');
+  assert.equal(problems(beta, base), '');
+  assert.equal(beta.run(['job', 'done', child, 'x']).json.round, 1);
+  w.cleanup();
+});
