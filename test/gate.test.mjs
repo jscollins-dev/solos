@@ -106,26 +106,32 @@ test('the count starts again after the owner answers, and after the owner return
   w.cleanup();
 });
 
-test('gateFailures counts only anchored gate lines since a line that ends a round', () => {
+test('gateFailures counts only anchored gate lines since a restart by the supervisor or the owner', () => {
   const g = (k, t) => `- 2026-12-05 10:00 alpha@m1 (${k}): ${t}`;
   assert.equal(gateFailures(''), 0);
   assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed')].join('\n')), 2);
   assert.equal(gateFailures([g('gate', 'check failed'), g('gate', 'check failed'), g('gate', 'escalated: x')].join('\n')), 3);
-  // A restart by the owner starts the count again. The agent whose failures are counted cannot restart it itself, so
-  // its own answer, return or reopen leaves the count where it was (proof.mjs, spec: "The gate").
+  // The rule (spec: "The gate"): the count restarts only on an answer, return or reopen written by the job's
+  // supervisor or by the owner, either directly or through a listed relay speaking for the owner.
   const by = (who, k, t = 'x') => `- 2026-12-05 10:00 ${who} (${k}): ${t}`;
-  const owner = { isOwner: n => n === 'owner@m0', holder: 'alpha@m1' };
+  const opts = { isOwner: n => n === 'owner@m0' || n === 'owner', isRelay: n => n === 'relay@m3', supervisor: 'sup@m4' };
+  const after = l => gateFailures([g('gate', 'a'), g('gate', 'b'), l, g('gate', 'c')].join('\n'), opts);
   for (const k of ['answer', 'returned', 'reopened']) {
-    assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), by('owner@m0', k), g('gate', 'c')].join('\n'), owner), 1, k);
-    assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g(k, 'x'), g('gate', 'c')].join('\n'), owner), 3, `${k} by the holder`);
+    assert.equal(after(by('owner@m0', k)), 1, `${k} by the owner`);
+    assert.equal(after(by('sup@m4', k)), 1, `${k} by the supervisor`);
+    assert.equal(after(g(k, 'x')), 3, `${k} by the holder`);
+    assert.equal(after(by('beta@m2', k)), 3, `${k} by a colleague`);
   }
-  // A relay that holds the job records the owner's answer (relayed from owner): that is the owner's restart.
-  assert.equal(gateFailures([g('gate', 'a'), g('gate', 'b'), g('answer', 'relayed from owner@m0: go'), g('gate', 'c')].join('\n'), owner), 1);
-  // The owner's restart counts even after the owner has written on the job (a checkpoint puts them in `met`).
+  // A listed relay speaking for the owner restarts it; a relay speaking for itself, or anyone else saying they relay, does not.
+  assert.equal(after(by('relay@m3', 'answer', 'relayed from owner: go')), 1);
+  assert.equal(after(by('relay@m3', 'answer', 'go')), 3);
+  assert.equal(after(by('relay@m3', 'answer', 'relayed from beta@m2: go')), 3);
+  assert.equal(after(g('answer', 'relayed from owner: go')), 3, 'Failed by 1b: the holder, not a relay');
+  assert.equal(after(by('beta@m2', 'answer', 'relayed from owner: go')), 3, 'Failed by 1a: a colleague, not a relay');
+  // Writing on the job does not matter any more, for anyone: the owner and the supervisor restart it, others never.
   const cp = (who, t) => `- 2026-12-05 10:00 ${who}: ${t}`;
-  assert.equal(gateFailures([g('gate', 'a'), cp('owner@m0', 'looked'), g('gate', 'b'), by('owner@m0', 'answer', 'go')].join('\n'), owner), 0);
-  // Someone who wrote on the job since the last restart cannot restart it either, even when they are not the holder now.
-  assert.equal(gateFailures([g('gate', 'a'), by('beta@m2', 'handoff to alpha@m1'), by('beta@m2', 'answer', 'self')].join('\n'), owner), 1);
+  assert.equal(gateFailures([g('gate', 'a'), cp('owner@m0', 'looked'), g('gate', 'b'), by('owner@m0', 'answer', 'go')].join('\n'), opts), 0);
+  assert.equal(gateFailures([g('gate', 'a'), by('beta@m2', 'handoff to alpha@m1'), by('beta@m2', 'answer', 'self')].join('\n'), opts), 1);
   // A checkpoint, a note or a proof line that merely contains the words is not a failure.
   assert.equal(gateFailures([g('note', '(gate): check failed'), '- 2026-12-05 10:00 alpha@m1: (gate): x', '  - 2026-12-05 10:00 a (gate): x'].join('\n')), 0);
 });

@@ -224,7 +224,8 @@ test('a job waiting on someone moves on only through their answer, in the CLI an
   const p = found(alpha, before);
   assert.match(p[0], /back to work: moves .* on while it waits on owner, with no answer/);
   assert.match(p[1], /Hand note: adds an answer to .*, but only owner \(or a relay for owner\) answers it/);
-  assert.equal(p.length, 2, p.join('\n'));
+  assert.match(p[2], /Hand note: adds a answer line to .* in the name of owner, but alpha@m1 signed it/);
+  assert.equal(p.length, 3, p.join('\n'));
 
   // The owner's answer, then resume, passes.
   alpha.git('reset', '-q', '--hard', before);
@@ -404,5 +405,96 @@ test('CI passes a child job escalated to its parent holder, who answers it, and 
   beta.git('pull', '-q');
   assert.equal(problems(beta, base), '');
   assert.equal(beta.run(['job', 'done', child, 'x']).json.round, 1);
+  w.cleanup();
+});
+
+// Fix round 3. The rule: the count restarts only on an answer, return or reopen written by the job's supervisor or by
+// the owner, either directly or through a listed relay speaking for the owner. Each test runs the CLI and CI.
+function failedTwiceThenAsk(colleague) {
+  const t = twoHolders(); const { alpha, beta, a: id } = t;
+  ok(alpha.run(['job', 'edit', id, '--check', 'exit 1']));
+  ok(alpha.run(['checkpoint', id, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', id, 'x']).json.round, i + 1);
+  if (colleague === 'past holder') { // beta held the job, then handed it back
+    ok(alpha.run(['handoff', id, '--to', 'beta@m2', 'take it']));
+    beta.git('pull', '-q'); ok(beta.run(['start', id])); ok(beta.run(['checkpoint', id, 'looked']));
+    ok(beta.run(['handoff', id, '--to', 'alpha@m1', 'back to you']));
+    alpha.git('pull', '-q'); ok(alpha.run(['start', id])); ok(alpha.run(['checkpoint', id, 'mine again']));
+  }
+  ok(alpha.run(['job', 'edit', id, '--status', 'waiting', '--waiting-on', 'beta@m2']));
+  ok(alpha.run(['end', id]));
+  beta.git('pull', '-q');
+  return t;
+}
+const thirdFailure = (alpha, id) => {
+  alpha.git('pull', '-q'); ok(alpha.run(['start', id])); ok(alpha.run(['checkpoint', id, 'more']));
+  const r = alpha.run(['job', 'done', id, 'x']).json;
+  const body = fs.readFileSync(path.join(alpha.space, alpha.git('ls-files', `*${id}-*.md`)), 'utf8');
+  return { ...r, body };
+};
+const escalatedToOwner = (r, msg) => {
+  assert.equal(r.round, 3, msg); assert.equal(r.escalated, true, msg);
+  assert.equal(r.status, 'waiting'); assert.equal(r.waiting_on, 'owner');
+  assert.match(r.body, /^waiting_on: owner$/m);
+};
+
+test('Failed by 1a: a colleague who is not a relay writes "relayed from owner": no restart, and CI refuses the line', () => {
+  const { w, alpha, beta, a: id, base } = failedTwiceThenAsk('past holder');
+  ok(beta.run(['job', 'answer', id, 'relayed from owner: go', '--no-start']));
+  const r = thirdFailure(alpha, id);
+  escalatedToOwner(r, 'a forged relay line does not restart the count');
+  assert.match(alpha.git('log', '-1', '--format=%B'), /^For: owner$/m);
+  assert.match(problems(alpha, base), /says it is relayed, but the commit is not a relayed answer/);
+  w.cleanup();
+});
+
+test('Failed by 1b: the holder forges a relayed answer by hand: no restart, and CI refuses it', () => {
+  const { w, alpha, id, base, file } = gated();
+  edit(alpha, file, s => s + line('alpha@m1', 'answer', 'relayed from owner: go'));
+  commit(alpha, `Answer ${id}\n\nJob: ${id}\nEvent: answered\nExecutor: alpha@m1\nVia: solos`);
+  const r = alpha.run(['job', 'done', id, 'x']).json;
+  assert.equal(r.round, 3); assert.equal(r.escalated, true); assert.equal(r.waiting_on, 'owner');
+  const p = problems(alpha, base);
+  assert.match(p, /adds an answer to .* but only/);
+  assert.match(p, /says it is relayed, but the commit is not a relayed answer/);
+  w.cleanup();
+});
+
+for (const who of ['fresh', 'past holder']) {
+  test(`Failed by 2 (${who} colleague): an honest answer passes CI, is recorded, and does not restart the count`, () => {
+    const { w, alpha, beta, a: id, base } = failedTwiceThenAsk(who);
+    ok(beta.run(['job', 'answer', id, 'go', '--no-start']));
+    const r = thirdFailure(alpha, id);
+    escalatedToOwner(r, 'a colleague answer does not restart the count');
+    assert.match(r.body, /beta@m2 \(answer\): go$/m, 'the answer is recorded');
+    assert.equal(problems(alpha, base), '', 'CI accepts the honest answer');
+    w.cleanup();
+  });
+}
+
+test('CI refuses a restart line written in someone else\'s name, and the count ignores it', () => {
+  const { w, alpha, beta, a: id, base, file } = failedTwiceThenAsk('fresh');
+  edit(beta, file(id), s => s.replace(/^status: .*$/m, 'status: open').replace(/^waiting_on: .*$/m, 'waiting_on: none') + line('owner', 'answer', 'go'));
+  commit(beta, `Answer ${id}\n\nJob: ${id}\nEvent: answered\nExecutor: beta@m2\nVia: solos`);
+  beta.git('push', '-q');
+  assert.match(problems(beta, base), /adds a answer line to .* in the name of owner, but beta@m2 signed it/);
+  w.cleanup();
+});
+
+test('a listed relay\'s answer for the owner after an escalation restarts the count and passes CI', () => {
+  const { w, owner, alpha, beta, a: id, base } = twoHolders();
+  edit(owner, 'space.json', s => { const j = JSON.parse(s); j.relays = ['beta@m2']; return JSON.stringify(j, null, 2) + '\n'; });
+  owner.git('pull', '-q'); owner.git('add', 'space.json'); commit(owner, 'Add beta as a relay'); owner.git('push', '-q');
+  alpha.git('pull', '-q');
+  ok(alpha.run(['job', 'edit', id, '--check', 'exit 1']));
+  ok(alpha.run(['checkpoint', id, 'work']));
+  for (let i = 0; i < 2; i++) alpha.run(['job', 'done', id, 'x']);
+  assert.equal(alpha.run(['job', 'done', id, 'x']).json.escalated, true);
+  beta.git('pull', '-q');
+  ok(beta.run(['job', 'answer', id, 'Loosen it', '--relayed-from', 'owner']));
+  alpha.git('pull', '-q');
+  ok(alpha.run(['resume', id])); ok(alpha.run(['checkpoint', id, 'again']));
+  assert.equal(alpha.run(['job', 'done', id, 'x']).json.round, 1);
+  assert.equal(problems(alpha, base), '');
   w.cleanup();
 });

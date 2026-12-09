@@ -20,7 +20,8 @@
 //   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and are
 //      added only by the command that writes them from someone allowed to run it; once a job has a check, only the
 //      owner changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer
-//      the one its job waits on, or its reviewer. An answer by a job's holder is refused (the count, see docs/spec.md).
+//      the one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
+//      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +31,7 @@ import { parseTrailers } from './events.mjs';
 import { parse } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
-import { GATE_LINE } from './proof.mjs';
+import { GATE_LINE, HISTORY_LINE, RELAYED } from './proof.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -134,6 +135,11 @@ export function checkCommits(space, range) {
         if (c.st !== 'D' && was9.some((l, i) => now9[i] !== l)) add(`removes or reorders gate, answer, returned or reopened lines of ${c.to}`);
         else for (const l of now9.slice(was9.length)) {
           const kind = l.match(GATE_LINE)[1]; const holds = holderOf(before) === principal;
+          // The count restarts on whose name a line carries, so the name must be the signer's, and only a relay's
+          // answer (Relayed-for:) may say it records the owner's words.
+          const [, who = null, , text = ''] = l.match(HISTORY_LINE) || [];
+          if (who !== principal) add(`adds a ${kind} line to ${c.to} in the name of ${who || 'nobody'}, but ${principal} signed it`);
+          if (RELAYED.test(text) && !relayOk) add(`adds a line to ${c.to} that says it is relayed, but the commit is not a relayed answer by a relay in space.json`);
           const fine = kind === 'answer' ? true // Rule 8 judges answers
             : kind === 'gate' ? viaSolos && ['gate-failed', 'escalated'].includes(t.event) && holds
             : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.status === 'review' && before?.review === principal && !holds : false;

@@ -83,35 +83,28 @@ export const GATE_ROUNDS = 3;
 export const gateFailed = p => p.exit !== 0 || p.timedOut;
 
 // Failures so far in the current round of fixes, counted from the job's own history lines: `(gate)` lines since the
-// last line that shows the job left its supervisor: the supervisor's answer, a return, or a reopen. An escalation
-// does not end the count, so a job moved on without an answer (job edit --status) goes straight back to the supervisor. The count belongs to
-// the job, so a new holder carries on from it. The executor name may not hold a colon, so a checkpoint whose text reads `(answer): x` cannot forge a line.
+// last restart. An escalation does not end the count, so a job moved on without an answer (job edit --status) goes
+// straight back to the supervisor. The count belongs to the job, so a new holder carries on from it. The executor
+// name may not hold a colon, so a checkpoint whose text reads `(answer): x` cannot forge a line.
 export const GATE_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d [^\s:]+ \((gate|answer|returned|reopened)\): /;
 // Any history line: the executor who wrote it, and its kind in brackets when it has one (a checkpoint has none).
-const HISTORY_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d ([^\s:()]+)(?: \(([^():]+)\))?: (.*)$/;
-const RELAYED = /^relayed from (\S+): /; // a relay's record of the owner's answer (job answer --relayed-from)
+export const HISTORY_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d ([^\s:()]+)(?: \(([^():]+)\))?: (.*)$/;
+export const RELAYED = /^relayed from (\S+): /; // a relay's record of the owner's answer (job answer --relayed-from)
 const RESTARTS = ['answer', 'returned', 'reopened'];
-// The count restarts on an answer, return or reopen only when someone other than the agent it counts writes it.
-// Not the holder now, not anyone who has written on the job since the last restart (`met`; a handoff line names the
-// holder who handed it on, so earlier holders are in it), and not a non-owner whose line would be their own reset.
-// The owner's restarts always count. Anyone who is refused leaves the count as it is, so a refused restart can
-// only make the next failure escalate sooner, never later.
-export function gateFailures(body, { isOwner = () => false, holder = null } = {}) {
-  let n = 0; let met = new Set();
+// The rule (spec: "The gate"): the count restarts only on an (answer), (returned) or (reopened) line written by the
+// job's supervisor or by the owner, either directly or through a listed relay speaking for the owner. Any other such
+// line is kept in the history and leaves the count as it is. CI makes the name on each line its signer's (rule 9).
+export function gateFailures(body, { isOwner = () => false, isRelay = () => false, supervisor = null } = {}) {
+  let n = 0;
   for (const l of (body || '').split('\n')) {
     const m = l.match(HISTORY_LINE);
     if (!m) continue;
     const [, who, kind, text] = m;
-    if (RESTARTS.includes(kind)) {
-      const relayed = RELAYED.exec(text);
-      const ownersWords = isOwner(who) || (relayed && isOwner(relayed[1]));
-      const counted = !ownersWords && (who === holder || met.has(who));
-      if (counted) continue;
-      n = 0; met = new Set();
-      continue;
-    }
     if (kind === 'gate') n++;
-    met.add(who);
+    else if (RESTARTS.includes(kind)) {
+      const relayed = RELAYED.exec(text);
+      if (who === supervisor || isOwner(who) || (relayed && isRelay(who) && isOwner(relayed[1]))) n = 0;
+    }
   }
   return n;
 }

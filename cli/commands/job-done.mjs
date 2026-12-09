@@ -40,7 +40,8 @@ export async function run(ctx) {
         proof = runJobCheck(space.root, command);
         job.body = writeProof(job.body, proofText(proof));
         if (gateFailed(proof) && !owner) {
-          const round = gateFailures(job.body, { isOwner: n => space.isOwner(n), holder: d.claimed_by }) + 1; const to = supervisor(space, job);
+          const to = supervisor(space, job);
+          const round = gateFailures(job.body, { isOwner: n => space.isOwner(n), isRelay: n => space.isRelay(n), supervisor: to }) + 1;
           const what = proof.timedOut ? 'timed out' : `exit ${proof.exit}`;
           gate = { round, to, escalated: round >= GATE_ROUNDS };
           if (!gate.escalated) {
