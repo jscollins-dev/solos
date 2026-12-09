@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { world } from './helpers.mjs';
+import { execFileSync } from 'node:child_process';
+import { world, CLI } from './helpers.mjs';
 import { checkpoint } from './helpers-b.mjs';
 import { gateFailures } from '../cli/lib/proof.mjs';
 
@@ -169,8 +170,11 @@ test('the owner is not stopped by a failing check: the job finishes, the failed 
   const text = o.read(r.path);
   assert.match(text, /^exit: 3$/m); assert.doesNotMatch(text, /\(gate\)/);
   const human = o.run(['job', 'new', '--area', 'development', 'Again', '--check', 'exit 1']).json.id;
-  const raw = o.run(['job', 'done', human, 'x']);
-  assert.equal(raw.code, 0);
+  // Without --json, which o.run adds: the person reading the terminal is told the check failed and the job went on.
+  const raw = execFileSync(process.execPath, [CLI, 'job', 'done', human, 'x'], { cwd: o.space, env: o.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.match(raw, /Check: exit 1 \(exit 1\)/);
+  assert.match(raw, /The check failed\. owner is not stopped by it, so the job went on; the failed proof is saved\./);
+  assert.match(raw, /Done: /);
   w.cleanup();
 });
 
@@ -295,4 +299,41 @@ test('solos check reports a step check that is empty or a list, and takes a quot
   assert.ok(problems.some(p => /step a has a check with no command/.test(p)));
   assert.ok(problems.some(p => /check is not a single-line string/.test(p)));
   bad.w.cleanup();
+});
+
+test('a holder cannot change or clear a check that is set; the owner can; a holder may add one to a job with none', () => {
+  const { w, a, o, id } = started('exit 1');
+  const refused = r => { assert.equal(r.code, 1, JSON.stringify(r.json)); return r.json.error; };
+  // The Failed-by of the review: edit the check to pass, then finish.
+  assert.match(refused(a.run(['job', 'edit', id, '--check', 'true'])), /Only owner can change or clear a check that is set/);
+  assert.match(refused(a.run(['job', 'edit', id, '--check', 'none'])), /Only owner can change or clear a check that is set/);
+  assert.equal(ok(a.run(['job', 'show', id])).job.check, 'exit 1');
+  const stillFails = a.run(['job', 'done', id, 'Bypassed']);
+  assert.equal(stillFails.code, 1); assert.equal(stillFails.json.round, 1);
+  // The same value is not a change; other edits are not affected.
+  ok(a.run(['job', 'edit', id, '--check', 'exit 1', '--next', 'x']));
+  o.git('pull', '-q', '--rebase');
+  ok(o.run(['job', 'edit', id, '--check', 'true']));
+  a.git('pull', '-q', '--rebase');
+  assert.equal(ok(a.run(['job', 'done', id, 'Fine now'])).status, 'done');
+  // A job with no check: its holder may add one (that only strengthens the gate), then not drop it.
+  const free = ok(a.run(['job', 'new', '--area', 'development', 'Free', '--start'])).id;
+  ok(a.run(['job', 'edit', free, '--check', 'exit 1']));
+  assert.match(refused(a.run(['job', 'edit', free, '--check', 'none'])), /Only owner can change or clear/);
+  w.cleanup();
+});
+
+test('a blocked job that fails its check a third time escalates: it becomes waiting on the supervisor', () => {
+  const { w, a, id } = started('exit 1');
+  ok(a.run(['job', 'edit', id, '--status', 'blocked', '--waiting-on', 'DNS propagation']));
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 1);
+  assert.equal(a.run(['job', 'done', id, 'x']).json.round, 2);
+  assert.equal(ok(a.run(['job', 'show', id])).job.status, 'blocked');
+  const third = a.run(['job', 'done', id, 'x']);
+  assert.equal(third.code, 1); assert.equal(third.json.escalated, true); assert.equal(third.json.waiting_on, 'owner');
+  const j = ok(a.run(['job', 'show', id])).job;
+  assert.equal(j.status, 'waiting'); assert.equal(j.waiting_on, 'owner'); assert.equal(j.claimed_by, 'alpha@m1');
+  assert.equal(trailer(lastEvent(a, id), 'For'), 'owner'); assert.equal(trailer(lastEvent(a, id), 'Event'), 'escalated');
+  assert.ok(ok(a.run(['inbox', '--for', 'owner'])).items.some(i => i.id === id));
+  w.cleanup();
 });

@@ -168,7 +168,7 @@ An agent's `job done` and `end` refuse while its checkout has uncommitted work, 
 
 ### Proof
 
-`check` is one shell command, the runnable part of "done". The prose under `## Done means` is not run. Set it with `solos job new ... --check "<command>"` or `solos job edit <id> --check "<command>"`, and clear it with `--check none`. A job with no check (the field missing, or `none`) is finished exactly as before.
+`check` is one shell command, the runnable part of "done". The prose under `## Done means` is not run. Set it with `solos job new ... --check "<command>"` or `solos job edit <id> --check "<command>"`, and clear it with `--check none`. Once a job has a check, only the owner may change or clear it (as only the owner turns review off); the holder may add one to a job that has none, and a supervisor may not change it either, since the CLI lets only the holder or the owner edit a job. CI refuses a change by anyone else (rule 9). A job with no check (the field missing, or `none`) is finished exactly as before.
 
 `solos job done` runs the check when it finishes the job or submits it for review, in that same commit. For an executor (anyone but the owner) the check is a gate: see below. The command is `sh -c` of the field, in the space checkout, with no standard input, as the person who runs `job done`, with their environment. It may run for 120 seconds (`SOLOS_CHECK_TIMEOUT`, seconds, from 1 to 3600; anything else is 120). Past that it is killed and the exit is 124 with `timed_out: true`. `timeout` kills the process group, so children die too; if `timeout` is not installed, only the command itself is killed. A check that runs `solos job done` is refused, so a check cannot finish the job itself.
 
@@ -188,7 +188,7 @@ Each saved stream is cut at 32,000 characters. Before it is written, text that m
 
 The third failure in a row does not go back to the holder: the job becomes `waiting`, `waiting_on` its supervisor (the holder of its parent when that is not the owner or the executor itself, otherwise the owner), reserved for the holder as `ask` does, with the history line `(gate): escalated: check failed (exit N) 3 times, <who> decides`, the event `escalated` and a `For:` trailer naming the supervisor. The agent is told to stop. `solos inbox --for <who>` lists it as a job waiting on them, and their `job answer` starts the holder again.
 
-The count is read from the job's own `(gate)` history lines, so no field holds it and it follows the job when it is handed to another executor. It starts again at 0 only after a `job answer`, a `job return` or a `job reopen`: failures are counted since the latest of those, and after any of them the next failure is failure 1. An escalation alone does not end the count, so a supervisor who moves the job on without answering (`job edit --status in-progress`) gets it straight back on the next failure.
+The count is read from the job's own `(gate)` history lines, so no field holds it and it follows the job when it is handed to another executor. Those lines cannot be edited by the holder: CI refuses a commit that removes or reorders a `gate`, `answer`, `returned` or `reopened` line, or adds one that the command which writes it would not (rule 9 below). A job that is `blocked` when it fails the third time becomes `waiting` on the supervisor like any other; what it was blocked on is replaced. It starts again at 0 only after a `job answer`, a `job return` or a `job reopen`: failures are counted since the latest of those, and after any of them the next failure is failure 1. An escalation alone does not end the count, so a supervisor who moves the job on without answering (`job edit --status in-progress`) gets it straight back on the next failure.
 
 The owner is not stopped: the owner's `job done` on a failing check saves the failed proof, prints that the check failed, and finishes the job as for a passing one (`check.exit` in `--json` shows it). A job with no check, or a job file older than `check`, has no gate.
 
@@ -289,8 +289,9 @@ Every commit in a space is signed with the committer's own SSH key (`solos setup
 6. if it says `Via: solos`, touch only job files and `.solos/next-id`, and change a job's frontmatter only when its signer held that job, holds the job's parent, or is claiming a job nobody held.
 7. if it has a `Relayed-for:` trailer, be an answer (`Event: answered`) naming the owner, signed by an executor listed in `relays` in `space.json` as it stood before the commit, and change only `status`, `waiting_on`, `next` and `updated` in the job's frontmatter.
 8. add an answer line to a job only as an answer (`Event: answered`) from the one the job waits on, or a relay for the owner; and move a job waiting on a person other than its signer out of waiting (or change whom it waits on) only by such an answer, or once the job's history has an answer after its last question (`resume`).
+9. keep a job's `gate`, `answer`, `returned` and `reopened` history lines in order and never remove one; add a `gate` line only by a failed `job done` (`Event: gate-failed` or `escalated`) from the job's holder, a `returned` line only by `job return` (`Event: returned`) from the job's `review` person who is not its holder, and a `reopened` line never; and not change or clear a job's `check` once it is set.
 
-The owner is exempt from 3, 5, 6 and 8. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
+The owner is exempt from 3, 5, 6, 8 and 9. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
 
 A failing check fails the CI run, and GitHub notifies the owner.
 

@@ -270,3 +270,67 @@ test('job plan by the parent\'s holder passes CI; a planned child edited by hand
   assert.match(found(alpha, mid).join('\n'), /changes the frontmatter of .* by hand/);
   w.cleanup();
 });
+
+// A job with a failing check, started by alpha, failed twice through solos; `base` is before the job, `twice` after the failures.
+function gated() {
+  const { w, owner, alpha, base } = setup();
+  const id = ok(alpha.run(['job', 'new', '--area', 'development', 'Gated', '--start', '--check', 'exit 1'])).id;
+  ok(alpha.run(['checkpoint', id, 'work']));
+  for (let i = 0; i < 2; i++) assert.equal(alpha.run(['job', 'done', id, 'x']).json.round, i + 1);
+  const file = ok(alpha.run(['job', 'show', id])).path;
+  return { w, owner, alpha, id, base, file, twice: head(alpha) };
+}
+const problems = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return r.json?.problems?.map(p => p.problem).join('\n') ?? ''; };
+const handEdit = (m, id, file, fn, msg = 'Hand edit') => { edit(m, file, fn); commit(m, `${msg}\n\nJob: ${id}`); };
+const line = (who, kind, text) => `- 2026-12-05 10:00 ${who} (${kind}): ${text}\n`;
+
+test('CI refuses a holder who resets its own gate count by hand: deleting (gate) lines, or forging a return or reopen', () => {
+  const { w, alpha, id, base, file, twice } = gated();
+  assert.equal(problems(alpha, base), '', 'the failures made through solos pass');
+  const attacks = {
+    'delete the gate lines': [s => s.split('\n').filter(l => !/\(gate\)/.test(l)).join('\n'), /removes or reorders gate, answer, returned or reopened lines/],
+    'forge a return': [s => s + line('owner@m0', 'returned', 'fake return'), /adds a returned line to .* that only solos job return by its reviewer writes/],
+    'forge a reopen': [s => s + line('owner@m0', 'reopened', 'fake reopen'), /adds a reopened line to .* that only owner's solos job reopen writes/],
+    'forge an answer': [s => s + line('owner@m0', 'answer', 'fake answer'), /adds an answer to/],
+    'forge a gate line': [s => s + line('alpha@m1', 'gate', 'check failed (exit 1), failure 1 of 3'), /adds a gate line to .* that only a failed solos job done by its holder writes/],
+    'reorder them': [s => { const g = s.split('\n').filter(l => /\(gate\)/.test(l)); return s.replace(g[0], '@@').replace(g[1], g[0]).replace('@@', g[1]); }, /removes or reorders/],
+  };
+  for (const [name, [fn, re]] of Object.entries(attacks)) {
+    handEdit(alpha, id, file, fn, name);
+    assert.match(problems(alpha, base), re, name);
+    alpha.git('reset', '-q', '--hard', twice);
+  }
+  w.cleanup();
+});
+
+test('CI refuses a holder who changes or clears the check of its job, even with a Via: solos commit', () => {
+  const { w, alpha, id, base, file, twice } = gated();
+  for (const to of ['true', 'none']) {
+    edit(alpha, file, s => s.replace(/^check: .*$/m, `check: ${to}`));
+    commit(alpha, `Edit ${id}: check\n\nJob: ${id}\nEvent: edited\nExecutor: alpha@m1\nVia: solos`);
+    assert.match(problems(alpha, base), /changes or clears the check of .*, which only owner may do once it is set/, to);
+    alpha.git('reset', '-q', '--hard', twice);
+  }
+  w.cleanup();
+});
+
+test('the gate through solos passes CI end to end: three failures, the owner answers, a return', () => {
+  const { w, owner, alpha, id, base } = gated();
+  assert.equal(alpha.run(['job', 'done', id, 'x']).json.escalated, true);
+  owner.git('pull', '-q', '--rebase');
+  ok(owner.run(['job', 'answer', id, 'Loosen the check', '--no-start']));
+  alpha.git('pull', '-q', '--rebase');
+  assert.equal(problems(alpha, base), '');
+  const r = ok(alpha.run(['job', 'new', '--area', 'development', 'Reviewed', '--start', '--review', '--check', 'exit 1']));
+  ok(alpha.run(['checkpoint', r.id, 'w']));
+  alpha.run(['job', 'done', r.id, 'x']); alpha.run(['job', 'done', r.id, 'x']);
+  owner.git('pull', '-q', '--rebase');
+  ok(owner.run(['job', 'edit', r.id, '--check', 'true']));
+  alpha.git('pull', '-q', '--rebase');
+  assert.equal(ok(alpha.run(['job', 'done', r.id, 'x'])).status, 'review');
+  owner.git('pull', '-q', '--rebase');
+  ok(owner.run(['job', 'return', r.id, 'Fix it', '--no-start']));
+  alpha.git('pull', '-q', '--rebase');
+  assert.equal(problems(alpha, base), '');
+  w.cleanup();
+});

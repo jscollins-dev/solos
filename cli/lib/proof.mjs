@@ -86,10 +86,11 @@ export const gateFailed = p => p.exit !== 0 || p.timedOut;
 // last line that shows the job left its supervisor: the supervisor's answer, a return, or a reopen. An escalation
 // does not end the count, so a job moved on without an answer (job edit --status) goes straight back to the supervisor. The count belongs to
 // the job, so a new holder carries on from it. The executor name may not hold a colon, so a checkpoint whose text reads `(answer): x` cannot forge a line.
+export const GATE_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d [^\s:]+ \((gate|answer|returned|reopened)\): /;
 export function gateFailures(body) {
   let n = 0;
   for (const l of (body || '').split('\n')) {
-    const m = l.match(/^- \d{4}-\d\d-\d\d \d\d:\d\d [^\s:]+ \((gate|answer|returned|reopened)\): /);
+    const m = l.match(GATE_LINE);
     if (!m) continue;
     n = m[1] === 'gate' ? n + 1 : 0;
   }

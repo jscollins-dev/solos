@@ -51,6 +51,9 @@ export async function run(ctx) {
       if (!(unclaimedOpen && space.canClaim(exec, d.area))) assertHolderOrOwner(space, job, exec, 'edit it');
       // Turning review off would let a worker skip the owner's check.
       if (f['no-review']) space.assertOwner(exec, 'turn review off');
+      // A holder may add a check to a job that has none, but not change or clear one that is set: that is the gate.
+      // The supervisor is not named here: the CLI lets only the holder or the owner edit a job, so it is the owner's.
+      if ('check' in f && d.check && d.check !== 'none' && f.check !== d.check) space.assertOwner(exec, 'change or clear a check that is set');
       if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
       const changed = [];
       if ('status' in f && f.status !== d.status) { checkStatus(id, d.status, f.status); job.set('status', f.status); changed.push('status'); }

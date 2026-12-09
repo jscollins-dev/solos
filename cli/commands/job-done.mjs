@@ -47,7 +47,8 @@ export async function run(ctx) {
             job.append(exec, 'gate', `check failed (${what}), failure ${round} of ${GATE_ROUNDS}`).touch();
             return { files: [job.save()], event: 'gate-failed', text: `${what}, failure ${round} of ${GATE_ROUNDS}` };
           }
-          if (d.status !== 'waiting') assertTransition(d.status, 'waiting');
+          // A blocked job (waiting on a thing) escalates too: the supervisor's decision replaces what it waited on.
+          if (!['waiting', 'blocked'].includes(d.status)) assertTransition(d.status, 'waiting');
           job.append(exec, 'gate', `escalated: check failed (${what}) ${GATE_ROUNDS} times, ${to} decides`)
             .set('status', 'waiting').set('waiting_on', to).set('next', `Check failed ${GATE_ROUNDS} times: ${command}`)
             .claim(exec, 'handoff', d.claimed_at).touch(); // reserved for the holder, as ask does, so an answer starts them again

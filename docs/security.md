@@ -41,6 +41,11 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   answer changes.
 - An answer comes only from the one the question was put to, and a job waiting on someone moves on only through
   their answer.
+- A job's gate lines (`gate`, `answer`, `returned` and `reopened` in its history) are never removed or reordered. A
+  `gate` line is added only by a failed `job done` from the job's holder, a `returned` line only by `job return` from
+  the job's reviewer (not its holder), and a `reopened` line only by the owner. So a holder cannot reset its own failure
+  count by editing the job. Once a job has a check, only the owner changes or clears it; a holder may add one to a job
+  that has none. `job approve` still does not read the proof.
 - A force push fails the run: history should never be rewritten.
 
 ## Keys and access
@@ -67,8 +72,9 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   checkout, with no standard input, for at most 120 seconds. When `timeout` is installed, child processes are killed with it.
   The saved proof is the output after the secret scan's rules have redacted it and after it has been cut short, so a
   key the check prints is not written into the job. That redaction is those rules, not every shape a password can
-  take. This is not a sandbox: the command can do anything that person can already do. A failing check does not stop
-  `job done`; the exit status is kept on the job. The environment is inherited, so a test can use its usual
+  take. This is not a sandbox: the command can do anything that person can already do. A failing check stops an
+  executor's `job done` (twice back to the holder, the third time to the job's supervisor); the owner is not stopped, and
+  the failed proof is saved. The environment is inherited, so a test can use its usual
   credentials, and the environment itself is not copied into the job.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every
   one since they last looked, but nothing can compare it with the chat it came from.

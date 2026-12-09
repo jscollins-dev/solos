@@ -17,6 +17,9 @@
 //   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
 //      for the owner; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
 //      only by such an answer, or once its history has an answer after its last question (solos resume).
+//   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and are
+//      added only by the command that writes them from someone allowed to run it; once a job has a check, only the
+//      owner changes or clears it.
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +29,7 @@ import { parseTrailers } from './events.mjs';
 import { parse } from './frontmatter.mjs';
 import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
+import { GATE_LINE } from './proof.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -118,6 +122,23 @@ export function checkCommits(space, range) {
         if (waitsOnPerson(space, before) && before.waiting_on !== principal && after && !answerer
           && (after.status !== before.status || after.waiting_on !== before.waiting_on) && !answeredSinceQuestion(afterText))
           add(`moves ${c.to} on while it waits on ${before.waiting_on}, with no answer`);
+        // Rule 9: the gate's count is read from the job's history, so those lines are guarded like answers. The lines of
+        // kind gate, answer, returned and reopened keep their order and are never removed; a gate line is added only by a
+        // failed `job done` from the holder, a returned line only by `job return` from the job's reviewer (not its
+        // holder), a reopened line never by a non-owner (reopening is the owner's).
+        const kept = text => (text || '').split('\n').filter(l => GATE_LINE.test(l));
+        const was9 = kept(beforeText); const now9 = kept(afterText);
+        if (c.st !== 'D' && was9.some((l, i) => now9[i] !== l)) add(`removes or reorders gate, answer, returned or reopened lines of ${c.to}`);
+        else for (const l of now9.slice(was9.length)) {
+          const kind = l.match(GATE_LINE)[1]; const holds = holderOf(before) === principal;
+          const fine = kind === 'answer' ? true // Rule 8 judges answers
+            : kind === 'gate' ? viaSolos && ['gate-failed', 'escalated'].includes(t.event) && holds
+            : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.review === principal && !holds : false;
+          if (!fine) add(`adds a ${kind} line to ${c.to} that only ${kind === 'gate' ? 'a failed solos job done by its holder' : kind === 'returned' ? 'solos job return by its reviewer' : `${space.owner}'s solos job reopen`} writes`);
+        }
+        // Rule 9, the check: once a job has one, only the owner changes or clears it.
+        if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
+          add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
         // Rule 5: hand commits only edit job bodies.
         if (!viaSolos) {
           if (c.st === 'A' || c.st === 'C') add(`adds job file ${c.to} by hand; \`solos job new\` creates jobs`);
