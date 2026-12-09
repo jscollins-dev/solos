@@ -15,11 +15,12 @@
 //   7. a Relayed-for: trailer is allowed only on an answer, naming the owner, signed by a relay listed in space.json
 //      as it was before the commit; such an answer may change the job's frontmatter like the owner's would.
 //   8. an answer line is added to a job only by an answer (Event: answered) from the one the job waits on, or a relay
-//      for the owner; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
+//      for the owner, and never by the job's holder; a job waiting on a person other than the signer leaves waiting (or changes whom it waits on)
 //      only by such an answer, or once its history has an answer after its last question (solos resume).
 //   9. a job's gate lines (gate, answer, returned, reopened in its history) are never removed or reordered, and are
 //      added only by the command that writes them from someone allowed to run it; once a job has a check, only the
-//      owner changes or clears it.
+//      owner changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer
+//      the one its job waits on, or its reviewer. An answer by a job's holder is refused (the count, see docs/spec.md).
 // Via: solos can be typed by hand, so 6 bounds what a forged one can do; the signature still says who did it.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -116,7 +117,9 @@ export function checkCommits(space, range) {
         // Rule 8: answers come from whoever was asked; a job waiting on someone does not move on without one.
         const beforeText = c.st === 'A' ? '' : show(`${parent}:${c.from}`);
         const afterText = c.st === 'D' ? '' : show(`${sha}:${c.to}`);
-        const answerer = viaSolos && t.event === 'answered' && (relayOk || before?.waiting_on === principal);
+        // A holder never answers its own job (Rule 9 says why): the answer would restart the gate's count. A relayed
+        // answer is the owner's words, recorded by a relay the owner lists, so the holder rule does not apply to it.
+        const answerer = viaSolos && t.event === 'answered' && (relayOk || (before?.waiting_on === principal && holderOf(before) !== principal));
         if (historyLines(afterText, 'answer').length > historyLines(beforeText, 'answer').length && !answerer)
           add(`adds an answer to ${c.to}, but only ${before?.waiting_on && before.waiting_on !== 'none' ? before.waiting_on : space.owner} (or a relay for ${space.owner}) answers it`);
         if (waitsOnPerson(space, before) && before.waiting_on !== principal && after && !answerer
@@ -133,12 +136,18 @@ export function checkCommits(space, range) {
           const kind = l.match(GATE_LINE)[1]; const holds = holderOf(before) === principal;
           const fine = kind === 'answer' ? true // Rule 8 judges answers
             : kind === 'gate' ? viaSolos && ['gate-failed', 'escalated'].includes(t.event) && holds
-            : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.review === principal && !holds : false;
+            : kind === 'returned' ? viaSolos && t.event === 'returned' && before?.status === 'review' && before?.review === principal && !holds : false;
           if (!fine) add(`adds a ${kind} line to ${c.to} that only ${kind === 'gate' ? 'a failed solos job done by its holder' : kind === 'returned' ? 'solos job return by its reviewer' : `${space.owner}'s solos job reopen`} writes`);
         }
         // Rule 9, the check: once a job has one, only the owner changes or clears it.
         if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
           add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
+        // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer. Either
+        // would let it answer or return its own job, and so restart its own gate count.
+        if (after && after.waiting_on === principal && before?.waiting_on !== principal)
+          add(`makes ${c.to} wait on ${principal}, its own signer`);
+        if (after && after.review === principal && before?.review !== principal)
+          add(`makes ${principal}, the signer, the reviewer of ${c.to}; a job is never reviewed by its holder`);
         // Rule 5: hand commits only edit job bodies.
         if (!viaSolos) {
           if (c.st === 'A' || c.st === 'C') add(`adds job file ${c.to} by hand; \`solos job new\` creates jobs`);

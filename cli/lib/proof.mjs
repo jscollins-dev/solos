@@ -87,12 +87,31 @@ export const gateFailed = p => p.exit !== 0 || p.timedOut;
 // does not end the count, so a job moved on without an answer (job edit --status) goes straight back to the supervisor. The count belongs to
 // the job, so a new holder carries on from it. The executor name may not hold a colon, so a checkpoint whose text reads `(answer): x` cannot forge a line.
 export const GATE_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d [^\s:]+ \((gate|answer|returned|reopened)\): /;
-export function gateFailures(body) {
-  let n = 0;
+// Any history line: the executor who wrote it, and its kind in brackets when it has one (a checkpoint has none).
+const HISTORY_LINE = /^- \d{4}-\d\d-\d\d \d\d:\d\d ([^\s:()]+)(?: \(([^():]+)\))?: (.*)$/;
+const RELAYED = /^relayed from (\S+): /; // a relay's record of the owner's answer (job answer --relayed-from)
+const RESTARTS = ['answer', 'returned', 'reopened'];
+// The count restarts on an answer, return or reopen only when someone other than the agent it counts writes it.
+// Not the holder now, not anyone who has written on the job since the last restart (`met`; a handoff line names the
+// holder who handed it on, so earlier holders are in it), and not a non-owner whose line would be their own reset.
+// The owner's restarts always count. Anyone who is refused leaves the count as it is, so a refused restart can
+// only make the next failure escalate sooner, never later.
+export function gateFailures(body, { isOwner = () => false, holder = null } = {}) {
+  let n = 0; let met = new Set();
   for (const l of (body || '').split('\n')) {
-    const m = l.match(GATE_LINE);
+    const m = l.match(HISTORY_LINE);
     if (!m) continue;
-    n = m[1] === 'gate' ? n + 1 : 0;
+    const [, who, kind, text] = m;
+    if (RESTARTS.includes(kind)) {
+      const relayed = RELAYED.exec(text);
+      const ownersWords = isOwner(who) || (relayed && isOwner(relayed[1]));
+      const counted = !ownersWords && (who === holder || met.has(who));
+      if (counted) continue;
+      n = 0; met = new Set();
+      continue;
+    }
+    if (kind === 'gate') n++;
+    met.add(who);
   }
   return n;
 }
