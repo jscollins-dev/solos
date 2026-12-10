@@ -65,13 +65,15 @@ An executor that runs in a terminal SOLOS can start also has a launch entry, use
   "areas": ["*"], "tier": "build", "ship": false, "max_workers": 3,
   "user": "claude", "host": "server",
   "interactive": ["claude", "{prompt}"],
-  "headless": ["claude", "-p", "{prompt}"]
+  "headless": ["claude", "-p", "--allowedTools", "Bash(solos:*),Bash(git:*),Read,Edit,Write", "--output-format", "json", "{prompt}"]
 }
 ```
 
 - `user`: the account it runs as. When it differs from the account starting it, the command runs through `sudo -u <user> -H`.
 - `host`: how the owner's machine reaches the executor's machine, as a Rex host label. Defaults to the part after `@`.
-- `interactive`, `headless`: the command, with `{prompt}`, `{id}`, `{space}` and `{model}` filled in. Never put a secret here.
+- `interactive`, `headless`: the command, with `{prompt}`, `{id}`, `{space}` and `{model}` filled in. Never put a secret here. `headless` is what `solos runner` starts with nobody watching, so it names the tools and commands the agent may use and everything else is denied; it never carries a flag that skips the agent's permission checks.
+- `limit` (optional, for the runner): `{ "pattern", "minutes" }`. `pattern` is a regular expression that, found in the last 20 lines of a worker that exited non-zero, means the executor is out of usage; the runner then pauses it for `minutes` (default 30).
+- `report` (optional, for the runner): where the numbers for a runs line are, as dotted paths into the JSON the agent prints last: `{ "tokens_in": "usage.input_tokens", "tokens_out": "usage.output_tokens", "cost": "total_cost_usd" }`. A number it cannot find is null.
 - `model`, `models`: the default model and the short names the executor accepts, each a model id or `{ "id", "expensive", "max_jobs" }`.
 
 Models. A job's `model` field (optional; `none` means the executor's default) picks the model whenever an agent is started on it: `job work`, `job answer`, `job return`. Set it with `job new --model`, `job edit --model`, `job work --model`, `job answer --model` or `job return --model`; it stays with the job. Unknown names are refused. An expensive model is never a default, only the owner may choose one and only with `--expensive`, and at most `max_jobs` (default 1) active jobs may use it at once; `job work` checks that before reserving. A model for an executor whose launch entry has no `{model}` is refused. The reservation records the model: `Reserve B12: for claude@server (opus)`.
@@ -129,7 +131,7 @@ claim_session: none
 
 The body has `## Goal`, `## Done means` and `## Checkpoints`. Two sections are optional and written only when there is something to put in them: `## Never`, after `## Done means`, lists what the work must not do (`job new --never`, `job edit --never`; `solos context` prints it, and a child's context prints its parent's too; see Pipelines for how `job plan` copies it), and `## Proof`, above `## Checkpoints` (see Proof). A job file with neither is complete.
 
-Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step`, `gate` and `check` are optional, since older job files lack them. `check`, when present, comes after `next`.
+Field order is fixed as above; `step` and `gate`, written only on jobs `solos job plan` makes, come between `review_of` and `priority`. Values are single-line strings. `none` means empty. `model`, `depends_on`, `review_of`, `step`, `gate` and `check` are optional, since older job files lack them. `check`, when present, comes after `next`. `run` is written last, and only while the owner has released the job to the runner (see The runner).
 
 | Field | Values |
 |---|---|
@@ -141,6 +143,7 @@ Field order is fixed as above; `step` and `gate`, written only on jobs `solos jo
 | priority | `1` (high), `2`, `3` |
 | review | `none`, the owner's name, for example `sam`; or, once a child job is submitted, the executor holding its parent (see Routing) |
 | check | `none`, or one shell command, written after `next`. Optional. `job done` runs it; see Proof. |
+| run | `runner`, or absent: the owner released the job to the runner (`solos job go`). Optional, last. |
 | waiting_on | `none` unless status is `waiting` or `blocked`; then who or what, for example `sam`, `supplier` |
 | claimed_by / claimed_at / claim_session | all `none`, or all set. Only `in-progress`, `waiting`, `blocked`, `review` jobs may be claimed. |
 
@@ -245,6 +248,36 @@ Planning again adds only steps that no child of the job with the job's `pipeline
 
 Checkpoints are appended under `## Checkpoints` as `- YYYY-MM-DD HH:MM executor: text`. Notes as `- YYYY-MM-DD HH:MM executor (note): text`. Answers as `- ... owner (answer): text`.
 
+### The runner
+
+The owner releases a job with `solos job go <id>` (owner only), which sets `run: runner` on it; `solos job go <id> --stop` takes the field off again. Nobody else sets or clears it (rule 9 and the allowlist's `go` entry, which is the owner's). A job released this way, and each job planned from a step of it (`step` set, `parent` the released job), is released. A child made by hand and a child of a step child are not.
+
+`solos runner [--space <name>] [--once] [--minutes <n>] [--poll <seconds>]` runs on an executor's machine, as that executor (never the owner, never with `sudo`), in its checkout of the space. Each turn it:
+
+1. Records a session left by a runner that died: what is left of its worker is stopped and its runs line says `cut-short`.
+2. Starts nothing while the checkout has uncommitted changes, while the remote cannot be reached or the checkout cannot be brought up to date, or while the executor is frozen; it says why. Under `--once` a freeze exits 3.
+3. Pushes runs lines waiting on the machine (below), then starts nothing while the executor is paused for its usage limit.
+4. Picks one job: first a job it owes a restart, then the best released job this executor may take, by priority and then the oldest: open, unclaimed and ready, or reserved for this executor (after an answer or a return). It skips a review of work this executor did, a job whose last worker never took it (until the job changes), and anything at all while the executor's claims elsewhere already fill `max_workers`.
+5. Starts the executor's `headless` entry in its own process group, with the usual prompt (`solos start`, or `solos resume` for a restart), waits for it, and reads the job.
+
+One worker at a time, and one runner per executor per space on a machine (a lock in the state folder). Without `--once` it goes on, waiting `--poll` seconds (default 60) when nothing can start. A worker runs for at most `--minutes` (default 60); then its process group is killed.
+
+How a worker ends, and what the runner does next. The usage limit is checked first:
+
+| Ending | When | Then |
+|---|---|---|
+| `limit` | the executor's `limit` pattern is in the last lines of a worker that exited non-zero | One note on the job says it is paused and until when; status and claim stay. Nothing starts for the executor until then (this survives a restart of the runner), then the job is resumed. It costs no restart and asks nobody. A second limit right after resuming adds no second note. |
+| `done`, `review`, `waiting`, `dropped` | what the job became (`waiting` covers blocked) | Nothing. |
+| `crashed`, `gave-up`, `timed-out`, `cut-short` | the job is still in progress and held (exit non-zero, exit 0, the time limit, the runner died) | Started once more with `solos resume`. The second time, `solos ask` puts it to the supervisor with what happened. |
+| `unclaimed` | the worker never took the job | A note on the job, and the job is skipped until it changes. (After `cut-short`, no note.) |
+| `moved` | someone else holds it now | Nothing. |
+
+A job released while a worker runs on it and then stopped keeps its worker until that ends; nothing more starts on it until it is released again. A freeze during a session stops the worker's own solos commands; the runner records the session but pushes nothing and starts nothing until the freeze is lifted. Logs of each session's output go to `<state>/runner/<space>/<executor>/logs/`, with secrets redacted; they are never committed. `job answer`, `job return` and `job work` on a released job record what they record and start nothing: the runner picks the job up.
+
+**Runs files.** When a session ends, the runner appends one line to `.solos/runs/YYYY-MM.jsonl` (the UTC month of the commit's author date, which the runner sets to the moment it writes the line) and commits it alone with event `ran` and `Job:` the session's job. A line holds exactly these fields, in this order: `job`, `executor`, `model` (the model id it started, or null), `start`, `end` (UTC, to the second), `ending` (one of the table above), `tokens_in`, `tokens_out`, `cost` (from the executor's `report`, else null). No free text, output or environment, and job files are not touched. A line that cannot be pushed waits in the state folder and is appended on a later turn, one commit each, so none is lost and the checkout is never left conflicted (two runners appending at once both push after a rebase).
+
+CI (rule 10) allows a non-owner to change a runs file only by `ran`: lines added at the end of that month's file and nothing else in the commit, from an executor in `executors.json`, each line with exactly those fields, naming the signer as its executor and the commit's `Job:`. Earlier lines never change, and only the owner deletes or moves a runs file. A hand commit, another event, or a merge that touches one is refused.
+
 ### `freeze.json` (config root)
 
 ```json
@@ -269,7 +302,7 @@ Session: <claim session or none>
 Via: solos
 ```
 
-Events: `created`, `planned`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `gate-failed`, `escalated`, `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
+Events: `created`, `planned`, `claimed`, `checkpoint`, `asked`, `answered`, `edited`, `released`, `handoff`, `reserved`, `taken`, `note`, `done`, `review`, `approved`, `returned`, `dropped`, `reopened`, `gate-failed`, `escalated`, `go` (the owner's release to the runner), `ran` (a runs line), `frozen`, `unfrozen`, and for spaces `space`, `prefix`, `spaces` (with `Job: none`).
 
 Commits that need someone to act carry a `For:` trailer naming them (an executor, or the owner's name): `asked` (who answers), `review` (who decides), `answered` and `returned` (the holder, who starts again), `reserved` and `handoff` (who starts), `escalated` (the supervisor who decides after a third failed check; `gate-failed` has none: the holder fixes it). An agent that watches git needs only to fetch and look for `For: <itself>`; `solos inbox [--for <executor>]` lists the same things from the job files: questions, reviews and jobs reserved for it.
 
@@ -302,21 +335,23 @@ Every commit in a space is signed with the committer's own SSH key (`solos setup
 7. if it has a `Relayed-for:` trailer, be an answer (`Event: answered`) naming the owner, signed by an executor listed in `relays` in `space.json` as it stood before the commit, and change only `status`, `waiting_on`, `next` and `updated` in the job's frontmatter.
 8. add an answer line to a job only as an answer (`Event: answered`) from the one the job waits on, or a relay for the owner, and never from the job's holder; and move a job waiting on a person other than its signer out of waiting (or change whom it waits on) only by such an answer, or once the job's history has an answer after its last question (`resume`).
 9. keep a job's `gate`, `answer`, `returned` and `reopened` history lines in order and never remove one; add a `gate` line only from the job's holder, a `returned` line only from the job's `review` person who is not its holder, and a `reopened` line never (which event may add which line is the allowlist's); a `returned` line only where the job is in `review`; not change a job's `parent`; and not change or clear a job's `check` once it is set. Each such line names the commit's signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both. An `answer` line is never written by the job's holder (rule 8), and a non-owner commit never makes its own signer the one its job waits on (`waiting_on`) or its reviewer (`review`).
+10. change a runs file (`.solos/runs/`) only as `ran` (see The runner), never by hand, by another event or in a merge; and change a job's `run` never (only the owner releases).
 
-A merge commit by anyone but the owner is judged by its own rules: `solos` never makes one (it rebases), so a merge that says `Via: solos` is refused, and two things must hold. First, every job file, `.solos/next-id`, `allowed_signers`, `executors.json`, `space.json` and pipeline file in the merge must be what its parents give without an edit: the version of the one side that changed it since the merge base, or the base's. A resolution that edits one, or takes a side's older copy over a newer one, is refused (this is rule 4 applied to a merge). Second, no two of its parents may each have changed, since they split, any of those files. The commits a merge brings in are checked one by one, each against its own parent, which does not have the other side's changes: a claim made before the owner took the area away, or a `job done` made before a child job was added, would pass there and be refused if rebased. So rebase instead. A hand merge where only one side changed any of those files passes, as does a merge of code alone. Rules 7 to 9 and the list do not otherwise apply to a merge.
+A merge commit by anyone but the owner is judged by its own rules: `solos` never makes one (it rebases), so a merge that says `Via: solos` is refused, and two things must hold. First, every job file, runs file, `.solos/next-id`, `allowed_signers`, `executors.json`, `space.json` and pipeline file in the merge must be what its parents give without an edit: the version of the one side that changed it since the merge base, or the base's. A resolution that edits one, or takes a side's older copy over a newer one, is refused (this is rule 4 applied to a merge). Second, no two of its parents may each have changed, since they split, any of those files. The commits a merge brings in are checked one by one, each against its own parent, which does not have the other side's changes: a claim made before the owner took the area away, or a `job done` made before a child job was added, would pass there and be refused if rebased. So rebase instead. A hand merge where only one side changed any of those files passes, as does a merge of code alone. Rules 7 to 9 and the list do not otherwise apply to a merge.
 
-The owner is exempt from 3, 5, 6, 8 and 9, and from the merge rule. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
+The owner is exempt from 3, 5, 6, 8, 9 and 10, and from the merge rule. `Via: solos` can be typed by hand; rule 6 bounds what a forged one can do, and the signature still says who made it.
 
 ### The allowlist
 
 Rule 6 is one list, `ALLOWLIST` in `cli/lib/allowlist.mjs`, with one entry for every event `solos` writes (the keys of `TITLES` in `cli/lib/events.mjs`; a test fails if the two differ). CI looks up the commit's `Event:` and refuses the commit when the event has no entry, when there is no `Event:`, and when it changes anything the entry does not allow or when the entry's preconditions do not hold. An unlisted change is refused, however it is dressed: the list says what is allowed, not what is forbidden. An entry says, for its event:
 
-- `owner`: only the owner's `solos` writes it (`reserved`, `taken`, `reopened`, `prefix`, and the config-side `space`, `spaces`, `frozen`, `unfrozen`), so a non-owner commit with it is refused.
+- `owner`: only the owner's `solos` writes it (`reserved`, `taken`, `reopened`, `prefix`, `go`, and the config-side `space`, `spaces`, `frozen`, `unfrozen`), so a non-owner commit with it is refused.
 - `by`, `from`, `when` and `needs`: what the command checks before it commits, judged on the space as it was before the commit. `by` is who: the job's holder (or a holder who has started it), its reviewer (`review`), the one it waits on (or a relay), or one starting or editing an open, unclaimed job. `from` is the statuses the job may have had, `when` what its other fields held (`done` only where `review` is `none`, `review` only where it is set), and `needs` the rest: a checkpoint since the claim and no open child jobs and no unplanned pipeline step before finishing, no unplanned step and no open step child before approving, no `step` for `dropped`, no unanswered wait, a record since the claim before `end`, the area, dependencies and review-of rules before a claim, and the gate's failure count (`gate-failed` and `escalated` each add exactly one `(gate)` line, `gate-failed` while the count stays below three, `escalated` once it reaches three). A child `planned` adds must be what `job plan` writes for its step in the parent's pipeline, both read as of the parent commit: a step of that pipeline with no job yet (counting only children with the parent's `pipeline`), given one job, with the step's `gate`, `check`, `review_of` and `depends_on`, and `review` set to the owner for a gate step or a step another step reviews. `job plan` refuses a pipeline file that is not committed, so what it writes can be checked.
 - `add`: whether it may add job files, and what a new job's frontmatter must hold. Only `created` and `planned` add. A new job's id is the number `.solos/next-id` held before the commit, the commit moves `.solos/next-id` on by the jobs it adds (`nextId`), and an id that has a job file anywhere in the history before the commit is refused. Where `.solos/next-id` is missing, the next id is the highest job number in the tree plus one, as `job new` takes it.
 - `move`: `state` (to or from `jobs/done/` or `jobs/dropped/`, as `done`, `approved` and `dropped` do) or `folder` (to another `jobs/` folder, as `job edit --project` and `--client` do). A moved file keeps its name, so it keeps its id and slug; it never moves out of a `jobs/` folder. Nothing copies a job file, and nothing deletes one: a delete and an add of the same id that git shows apart (a large proof) is read as one move.
 - `fields`: the frontmatter keys of an existing job the event may change, each with what it may change to: any value, a list of values (a status only from the statuses named for it), or a value worked out from the job, such as the commit's signer, the owner, the job's supervisor (`waiting_on` in `asked` and `escalated`), its reviewer (`review`: the owner for a gate job, else the supervisor) or a model that is not expensive. `edited` sets `review` only to the owner, so only the owner turns it off, and sets `pipeline` only where the job had none and has no child planned from a step. On a job with `step`, `edited` changes none of `depends_on`, `review_of`, `pipeline`, `check` or `review` (`FROM_STEP` in the list names these, with `gate` and `step`, which no event changes), and `review` changes only as the `review` event routes it. Every other key stays as it was, `id`, `parent` and `area` included.
 - `lines`: the kinds of history line the event may add to the job, each in the signer's name. History lines are the timestamped lines (`- YYYY-MM-DD HH:MM ...`) anywhere in the body, since every reader reads the whole body; earlier ones are never changed or reordered. A goal or never that quotes a log line word for word at the start of a line is therefore refused from anyone but the owner: indent it or quote it with `>`. A checkpoint line has no kind.
+- `runs`: the event appends to the space's runs file and changes nothing else (only `ran`; rule 10 checks its lines). No other event touches a runs file.
 - `.solos/next-id` changes only in an event with `nextId`, and a commit changes only the job its `Job:` trailer names (`planned` also adds the jobs it creates).
 
 The rules above apply as well as the list, and the list judges a change they accept. So a change must pass both: the people rules (6 to 9) and the entry's own preconditions. The owner is exempt from the list, as from rule 6; a hand commit is judged by rules 3 and 5, not the list. A new command, event or job field comes with an entry: `test/allowlist.test.mjs` runs every job-changing command in a test world and requires `solos check --commits` to accept its commits.

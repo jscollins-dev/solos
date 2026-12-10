@@ -74,7 +74,28 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   `parent` is set when the job is created and only the owner changes it afterwards, so an agent cannot swap its
   supervisor; once a job has a check, only the owner changes or clears it; a holder may add one to a job that has none.
   `job approve` still does not read the proof.
+- Only the owner releases a job to the runner: a non-owner commit that sets or clears a job's `run` is refused, and so
+  is a new job that has one.
+- Runs files (`.solos/runs/`) change only by `ran` from a listed executor: lines added at the end of the file for the
+  commit's UTC month, nothing else in the commit, each with exactly the fixed fields and naming its signer and the
+  commit's `Job:`. Earlier lines never change, and nobody but the owner deletes or moves a runs file, by hand, through
+  solos or in a merge.
 - A force push fails the run: history should never be rewritten.
+
+## The runner
+
+`solos runner` starts agents with nobody watching, so it is built to add no power of its own:
+
+- It starts only what the owner released (`solos job go`), and the steps planned from it.
+- It runs as one executor, with that executor's key, in that executor's checkout. It refuses to run as the owner and
+  never uses `sudo`. It changes jobs only through solos commands (`note`, `ask`), so every rule above applies to it.
+- The agent it starts is the executor's `headless` launch entry, an owner file. That entry names the tools and
+  commands the agent may use and the agent denies the rest; it never carries a flag that skips the agent's permission
+  checks. The core does not read the entry's flags (it does not know the agent), so this is the owner's to keep. It is
+  a guardrail, not a wall: an agent that may run tests may run code. The wall is that no executor the runner starts
+  holds a ship-tier key.
+- What it writes to the space is one runs line per session, with fixed fields only. The session's output goes to a
+  log in the executor's state folder, with secrets redacted, and is never committed.
 
 ## Keys and access
 
@@ -117,6 +138,12 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   one since they last looked, but nothing can compare it with the chat it came from.
 - The owner's machine is trusted. Owner commits are exempt from most rules; the owner's signing key is the key to
   everything.
+- The runner's usage-limit check is a pattern over the last lines of a worker that failed. An agent can print that text
+  on purpose to pause its executor; it cannot do more with it, since a pause only stops starts. A real limit could not
+  be produced to test it, so how well the pattern matches is not proven.
+- The runner's time limit kills the worker's process group. A process the agent starts in a new group or session
+  escapes it. A runner killed outright leaves its worker running until the next start of the runner stops it.
+- The local hooks do not refuse a hand edit to a runs file; CI does.
 - Code repos are not checked by space CI or hooks. `solos check --repo` reads them after the fact. Who made an
   unsigned commit is the git author name, and only when that name is the executor id; there is no map from email to
   executor, and setting the author name is enough to pass. A signature against the space's `allowed_signers` is the
