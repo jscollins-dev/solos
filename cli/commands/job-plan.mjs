@@ -1,5 +1,6 @@
 // solos job plan <id>: turns the job's pipeline into child jobs, one per step, in one commit. Each child records its
-// step, so planning again adds only steps not yet planned (a pipeline that gained a step) and never duplicates.
+// step, so planning again adds only steps not yet planned from the job's pipeline (one that gained a step, or another
+// pipeline the owner gave the job) and never duplicates.
 import fs from 'node:fs';
 import path from 'node:path';
 import { transact } from '../lib/txn.mjs';
@@ -12,7 +13,7 @@ import { assertModelChoice } from '../lib/models.mjs';
 import { depValue } from '../lib/deps.mjs';
 import { git } from '../lib/git.mjs';
 import { refresh } from '../lib/session.mjs';
-import { pipelineRel, isPipelineName, readPipeline } from '../lib/pipeline.mjs';
+import { pipelineRel, isPipelineName, readPipeline, plannedSteps } from '../lib/pipeline.mjs';
 
 export const meta = {
   name: 'job plan', summary: "Turns a job's pipeline into child jobs, one per step not yet planned.",
@@ -33,7 +34,7 @@ function prepare(space, exec, idArg, flags) {
   const p = readPipeline(space, rel);
   if (p.problems.length) throw new SolosError(`${rel} has problems:\n${p.problems.map(x => `  ${x.at}: ${x.problem}`).join('\n')}`, { fix: 'Fix the pipeline file, then plan again (solos check lists the same problems).', data: { problems: p.problems } });
   for (const s of p.steps) if (s.model) assertModelChoice(space, exec, s.model, flags);
-  const planned = new Map(listJobs(space).filter(j => j.data.parent === d.id && j.data.step && j.data.step !== 'none').map(j => [j.data.step, j]));
+  const planned = plannedSteps(d.pipeline, listJobs(space).filter(j => j.data.parent === d.id));
   return { parent, rel, steps: p.steps, planned, todo: p.steps.filter(s => !planned.has(s.id)) };
 }
 

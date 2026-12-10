@@ -1,5 +1,5 @@
 // solos job edit <id> [flags]: change a job's fields. Status changes need a push; other edits queue offline.
-import { jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
+import { listJobs, jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
 import { oneLine } from '../lib/frontmatter.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob, setSection, setNever, moveJob, assertHolderOrOwner, assertNotAwaitingAnswer } from '../lib/lifecycle.mjs';
@@ -57,6 +57,9 @@ export async function run(ctx) {
       if ('check' in f && d.check && d.check !== 'none' && f.check !== d.check) space.assertOwner(exec, 'change or clear a check that is set');
       // A set pipeline is what binds the job to its gates, so only the owner swaps or clears it.
       if ('pipeline' in f && d.pipeline && d.pipeline !== 'none' && String(f.pipeline) !== d.pipeline) space.assertOwner(exec, 'change or clear a pipeline that is set');
+      // Only the owner clears one, so with step children there a "first" pipeline could adopt one the owner gave a child.
+      if ('pipeline' in f && (!d.pipeline || d.pipeline === 'none') && String(f.pipeline) !== 'none' && listJobs(space).some(c => c.data.parent === d.id && isPlanned(c.data)))
+        space.assertOwner(exec, `set a pipeline on ${d.id}, which has jobs planned from steps`);
       if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
       // A holder cannot make itself the one the job waits on: it would answer its own question.
       if ('waiting-on' in f && !space.isOwner(exec) && f['waiting-on'] === exec)

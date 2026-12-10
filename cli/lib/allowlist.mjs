@@ -77,7 +77,7 @@ export const ALLOWLIST = {
     fields: { status: ['waiting'], waiting_on: SUPERVISOR, next: ANY, ...RESERVED, updated: ANY } },
   answered: { by: ['asked'], needs: ['relayed-limits'], lines: ['answer'],
     fields: { status: { 'in-progress': ['waiting', 'blocked'], open: ['waiting', 'blocked'] }, waiting_on: NONE, next: ANY, model: CHEAP, updated: ANY } },
-  edited: { by: ['editor'], from: LIVE, needs: ['answered-first', 'waits-consistent'], move: 'folder', lines: [], fields: {
+  edited: { by: ['editor'], from: LIVE, needs: ['answered-first', 'waits-consistent', 'first-pipeline-unplanned'], move: 'folder', lines: [], fields: {
     title: ANY, next: ANY, priority: PRIORITY, waiting_on: ANY, model: CHEAP,
     status: { 'in-progress': ['waiting', 'blocked', 'review'], waiting: ['in-progress'], blocked: ['in-progress'] },
     project: ANY, client: ANY, updated: ANY, ...fromStep({ check: ANY, review: [OWNER_NAME], depends_on: ANY, review_of: ANY, pipeline: FIRST }) } },

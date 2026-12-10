@@ -4,7 +4,8 @@ import { removeClaim } from '../lib/claims.mjs';
 import { changeJob } from '../lib/lifecycle.mjs';
 import { closeTabs } from '../lib/launch.mjs';
 import { assertDecider } from '../lib/route.mjs';
-import { listJobs, OPEN_STATUSES } from '../lib/jobs.mjs';
+import { listJobs, normalizeId, OPEN_STATUSES } from '../lib/jobs.mjs';
+import { assertCommitted } from '../lib/session.mjs';
 import { unfinishedIn } from '../lib/pipeline.mjs';
 import { isPlanned } from '../lib/allowlist.mjs';
 
@@ -13,6 +14,8 @@ export const meta = { name: 'job approve', summary: 'Owner: accepts a job in rev
 export async function run(ctx) {
   const { args, out } = ctx; const space = ctx.space; const exec = ctx.executor;
   let holder = null;
+  // The step check below reads the checkout, and CI reads what is committed: as for job done, they must be the same.
+  if (args._[0] && !space.isOwner(exec)) assertCommitted(space, normalizeId(space, args._[0]));
   const { job, pushed } = await changeJob(ctx, args._[0], {
     apply: job => {
       const d = job.data;

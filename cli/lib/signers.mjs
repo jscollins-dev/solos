@@ -45,7 +45,7 @@ import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
 import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
-import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline } from './pipeline.mjs';
+import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
 import { OPEN_STATUSES } from './jobs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
@@ -289,10 +289,14 @@ export function checkCommits(space, range) {
           if (!was_.areas.includes(after.area)) return `"${after.area}" is not an area of ${space.name}`;
           return holderOf(after) && !mayClaim(principal, after.area) ? `${principal} may not claim ${after.area} jobs` : null;
         }
+        if (need === 'first-pipeline-unplanned') {
+          const first = (!before.pipeline || before.pipeline === 'none') && after.pipeline && after.pipeline !== 'none';
+          return first && was_.children(id).some(j => isPlanned(j.data)) ? `sets a pipeline on ${id}, which has jobs planned from steps, as only ${space.owner} may` : null;
+        }
         if (need === 'steps-planned') {
           const rel = isPipelineName(before.pipeline) ? pipelineRel(before.area, before.pipeline) : null;
           const why = unfinishedPipeline(before, was_.job(before.parent)?.data.pipeline, rel && show(`${parent}:${rel}`),
-            new Set(was_.children(id).map(j => j.data.step)));
+            plannedSteps(before.pipeline, was_.children(id)));
           return why && `${id} ${why}`;
         }
         if (need === 'no-open-steps') {
@@ -337,7 +341,7 @@ export function checkCommits(space, range) {
         if (!p || p.problems.length) return `${t.job} has no readable pipeline (${rel || pipeline || 'none'})`;
         const step = p.steps.find(s => s.id === child.step);
         if (!step) return `step ${child.step ?? 'none'} is not a step of ${rel}`;
-        const ids = new Map(was_.children(t.job).filter(j => j.data.step && j.data.step !== 'none').map(j => [j.data.step, j.data.id]));
+        const ids = new Map([...plannedSteps(pipeline, was_.children(t.job))].map(([s, j]) => [s, j.data.id]));
         if (ids.has(step.id)) return `step ${step.id} already has a job, ${ids.get(step.id)}`;
         const added = changes.filter(c => c.st === 'A' && isJobPath(space, c.to)).map(c => front(`${sha}:${c.to}`));
         if (added.filter(d => d.step === step.id).length > 1) return `step ${step.id} is given two jobs`;
