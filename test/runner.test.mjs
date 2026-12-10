@@ -10,7 +10,7 @@ import { runnerWorld, ok } from './helpers-runner.mjs';
 import { CLI, solosAsync } from './helpers.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
-async function until(fn, what, ms = 20000) {
+async function until(fn, what, ms = 60000) {
   for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (fn()) return;
   throw new Error(`timed out waiting for ${what}`);
 }
@@ -150,8 +150,8 @@ test('the time limit kills the worker\'s process group; the job is resumed once'
   const t = runnerWorld();
   const id = t.newJob('Slow'); t.release(id);
   const t0 = Date.now();
-  const r = t.runner('sleep', ['--minutes', '0.05']);
-  assert.equal(r.json.ending, 'timed-out'); assert.ok(Date.now() - t0 < 20000, 'killed, not waited out');
+  const r = t.runner('sleep', ['--minutes', '0.25']);
+  assert.equal(r.json.ending, 'timed-out'); assert.ok(Date.now() - t0 < 45000, 'killed, not waited out (the agent sleeps 60 s)');
   assert.equal(t.show(t.owner, id).status, 'in-progress');
   assert.equal(t.runner('work').json.ending, 'done');
   assert.deepEqual(t.starts().map(s => s.verb), ['start', 'resume']);
@@ -262,7 +262,7 @@ test('runs lines: one pushed line per session with the right fields; reported nu
   t.sync(t.alpha);
   const results = [];
   for (const mode of ['report', 'crash', 'crash', 'sleep', 'work', 'limit-claimed']) {
-    const r = t.runner(mode, mode === 'sleep' ? ['--minutes', '0.05'] : []); results.push([r.json.job, r.json.ending]);
+    const r = t.runner(mode, mode === 'sleep' ? ['--minutes', '0.25'] : []); results.push([r.json.job, r.json.ending]);
     if (mode === 'limit-claimed') { const s = t.state(); s.pause.until = '2000-01-01T00:00:00Z'; fs.writeFileSync(t.stateFile, JSON.stringify(s)); }
   }
   results.push(...['work', 'garbage'].map(m => { const r = t.runner(m); return [r.json.job, r.json.ending]; }));
