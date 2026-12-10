@@ -47,7 +47,7 @@ import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './p
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
 import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline } from './pipeline.mjs';
 import { OPEN_STATUSES } from './jobs.mjs';
-import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, lineAllowed, describeSpec } from './allowlist.mjs';
+import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
@@ -244,6 +244,7 @@ export function checkCommits(space, range) {
         if (spec === ABSENT) return value === undefined;
         if (value === undefined) return false;
         if (spec === ANY) return true;
+        if (spec instanceof Unplanned) return !isPlanned(before) && meets(spec.spec, value, before, now);
         if (Array.isArray(spec)) return spec.some(s => meets(s, value, before, now));
         if (typeof spec === 'object') return Object.hasOwn(spec, value) && spec[value].includes(before?.status);
         if (spec === SIGNER) return value === principal;
@@ -290,9 +291,15 @@ export function checkCommits(space, range) {
         }
         if (need === 'steps-planned') {
           const rel = isPipelineName(before.pipeline) ? pipelineRel(before.area, before.pipeline) : null;
-          const why = unfinishedPipeline(before, rel && show(`${parent}:${rel}`), new Set(was_.children(id).map(j => j.data.step)));
+          const why = unfinishedPipeline(before, was_.job(before.parent)?.data.pipeline, rel && show(`${parent}:${rel}`),
+            new Set(was_.children(id).map(j => j.data.step)));
           return why && `${id} ${why}`;
         }
+        if (need === 'no-open-steps') {
+          const open = was_.children(id).filter(j => isPlanned(j.data) && OPEN_STATUSES.includes(j.data.status));
+          return open.length ? `${id} has open pipeline steps: ${open.map(j => j.data.id).join(', ')}` : null;
+        }
+        if (need === 'not-planned') return isPlanned(before) ? `${id} is planned from step ${before.step}, which only ${space.owner} may drop` : null;
         if (need === 'other-worker') return otherWorker(before, principal) ? null : `${id} reviews ${reviewOf(before)}, which ${principal} worked on`;
         if (need === 'ready') {
           if (before.status !== 'open') return null;
@@ -390,9 +397,13 @@ export function checkCommits(space, range) {
         for (const k of Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]))) {
           const spec = listed.fields?.[k];
           if (spec === undefined) add(`changes ${k} of ${c.to}, which ${ev} may not`);
-          else if (!meets(spec, after?.[k], before, after))
-            add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${typeof spec === 'object' && !Array.isArray(spec)
-              ? `${Object.keys(spec).join(' or ')} only (${Object.entries(spec).map(([to, from]) => `${to} from ${from.join(' or ')}`).join(', ')})` : `${describeSpec(spec)} only`}`);
+          else if (spec instanceof Unplanned && isPlanned(before))
+            add(`changes ${k} of ${c.to}, planned from step ${before.step}, which only ${space.owner} may`);
+          else if (!meets(spec, after?.[k], before, after)) {
+            const own = spec instanceof Unplanned ? spec.spec : spec;
+            add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${typeof own === 'object' && !Array.isArray(own)
+              ? `${Object.keys(own).join(' or ')} only (${Object.entries(own).map(([to, from]) => `${to} from ${from.join(' or ')}`).join(', ')})` : `${describeSpec(own)} only`}`);
+          }
         }
         const was = histOf(beforeText); const now = histOf(afterText);
         if (was.some((l, i) => now[i] !== l)) add(`changes earlier history lines of ${c.to}`);

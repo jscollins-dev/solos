@@ -29,13 +29,22 @@ export const isPipelineName = s => /^[a-z0-9][a-z0-9-]*$/.test(s || '');
 
 // Why a job's pipeline keeps it from being finished, or null: it has a step that no child of the job has (a dropped child
 // counts, as for job plan), or it cannot be read. `text` is the file's, or null where there is none. A job planned from a
-// step (`step` set) only records the pipeline it came from, so it has nothing of its own to plan.
-export function unfinishedPipeline({ step, pipeline }, text, planned) {
-  if ((step && step !== 'none') || text === null) return null;
+// step (`step` set) only records the pipeline it came from, so while its `pipeline` is its parent's it has nothing of its
+// own to plan; one the owner has given another pipeline plans that one like any job.
+export function unfinishedPipeline({ step, pipeline }, parentPipeline, text, planned) {
+  if ((step && step !== 'none' && pipeline === parentPipeline) || text === null) return null;
   const p = parsePipeline(text);
   if (p.problems.length) return `has a pipeline (${pipeline}) with problems, so its steps cannot be checked`;
   const left = p.steps.filter(s => !planned.has(s.id)).map(s => s.id);
   return left.length ? `has ${pipeline} steps with no job yet: ${left.join(', ')}` : null;
+}
+
+// unfinishedPipeline for a job in the checkout, given every job in the space.
+export function unfinishedIn(space, d, jobs) {
+  const file = isPipelineName(d.pipeline) ? space.file(pipelineRel(d.area, d.pipeline)) : null;
+  return unfinishedPipeline(d, jobs.find(j => j.id === d.parent)?.data.pipeline,
+    file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null,
+    new Set(jobs.filter(j => j.data.parent === d.id).map(j => j.data.step)));
 }
 
 // Every pipeline file in the space, as paths relative to its root.

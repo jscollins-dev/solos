@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import { pipelineRel, isPipelineName } from '../lib/pipeline.mjs';
 import { resolveDeps, depValue, resolveReviewOf } from '../lib/deps.mjs';
 import { checkFlag } from '../lib/proof.mjs';
+import { FROM_STEP, isPlanned } from '../lib/allowlist.mjs';
 
 export const meta = {
   name: 'job edit', summary: 'Changes a job: title, next, goal, never, check, priority, status, waiting-on, project, client, review, depends-on, review-of, pipeline.',
@@ -61,6 +62,7 @@ export async function run(ctx) {
       if ('waiting-on' in f && !space.isOwner(exec) && f['waiting-on'] === exec)
         refuse(`${exec} cannot make itself what ${d.id} waits on.`, `Wait on ${space.owner}: solos job edit ${d.id} --status waiting --waiting-on ${space.owner}.`);
       const changed = [];
+      const was = { ...d };
       if ('status' in f && f.status !== d.status) { checkStatus(id, d.status, f.status); job.set('status', f.status); changed.push('status'); }
       const waits = ['waiting', 'blocked'].includes(d.status);
       if ('waiting-on' in f) {
@@ -93,6 +95,9 @@ export async function run(ctx) {
         job.set('pipeline', name); changed.push('pipeline');
       }
       if ('review-of' in f) { job.set('review_of', resolveReviewOf(space, f['review-of'], id)); changed.push('review_of'); }
+      // A planned child's gates are in these fields, so only the owner changes them. Nothing is saved yet.
+      const gated = isPlanned(was) ? FROM_STEP.filter(k => job.data[k] !== was[k]) : [];
+      if (gated.length) space.assertOwner(exec, `change ${gated.join(', ')} of ${id}, planned from step ${was.step}`);
       job.touch();
       const files = moveJob(job, jobDir(space, d));
       const text = changed.includes('status') ? `status ${d.status}` : changed.join(', ');

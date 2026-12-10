@@ -34,9 +34,12 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - A hand commit (anything not made by the command) names a job its signer holds.
 - Only the owner changes `allowed_signers`, `executors.json`, `space.json` and the pipeline files
   (`areas/*/pipelines/*/README.md`).
-- A pipeline's gates bind the jobs planned from it. A non-owner may set a job's first `pipeline` but not change or clear
-  one, a job cannot be finished while a step of its pipeline has no child job, and `job plan` refuses a pipeline file
-  that differs from the last commit.
+- On a job with a pipeline, a non-owner may set the first `pipeline` but not change or clear one, and cannot finish or
+  approve the job while a step has no child job (nor approve it while a step child is open). `job plan` refuses a
+  pipeline file that differs from the last commit.
+- On a child planned from a step, a non-owner cannot change `depends_on`, `review_of`, `pipeline`, `check`, `review`,
+  `gate` or `step`, nor drop it. The one change allowed is the routing of `review` to the reviewer when the step is
+  finished: the owner for a gate step, else the holder of the parent.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
 - A merge commit by anyone but the owner may not say `Via: solos`, nor leave a job file, `.solos/next-id`,
   `allowed_signers`, `executors.json`, `space.json` or a pipeline file otherwise than its parents give it. Nor may it join

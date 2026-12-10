@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
-import { ALLOWLIST, ANY } from '../cli/lib/allowlist.mjs';
+import { ALLOWLIST, ANY, FROM_STEP, Unplanned } from '../cli/lib/allowlist.mjs';
 import { EVENTS } from '../cli/lib/events.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
@@ -708,10 +708,10 @@ test('the refusals in the job commands are the ones the list was written against
     'commands/end.mjs': 3,
     'commands/handoff.mjs': 3,
     'commands/job-answer.mjs': 7,
-    'commands/job-approve.mjs': 2,
+    'commands/job-approve.mjs': 3,
     'commands/job-done.mjs': 10,
-    'commands/job-drop.mjs': 2,
-    'commands/job-edit.mjs': 18,
+    'commands/job-drop.mjs': 3,
+    'commands/job-edit.mjs': 19,
     'commands/job-new.mjs': 4,
     'commands/job-plan.mjs': 8,
     'commands/job-reopen.mjs': 2,
@@ -1133,6 +1133,154 @@ test('#37: job plan refuses a pipeline file that differs from the last commit, s
   ownerPipe(owner, 'site', ['{ id: build, title: Build it }', '{ id: extra, title: Extra }'], alpha);
   const base = head(alpha);
   assert.deepEqual(ok(alpha.run(['job', 'plan', id])).planned.map(p => p.step), ['build', 'extra']);
+  clean(alpha, base);
+  w.cleanup();
+});
+
+// ---- a planned child's gates are the owner's ----
+
+// A parent held by alpha, planned from `pipeline`, with its children's ids by step.
+function planned(t, pipeline, steps, ...flags) {
+  ownerPipe(t.owner, pipeline, steps, t.alpha, t.beta);
+  const base = head(t.alpha);
+  const id = started(t.alpha, `Parent of ${pipeline}`, '--pipeline', pipeline, ...flags);
+  const made = ok(t.alpha.run(['job', 'plan', id])).planned;
+  return { base, id, kid: Object.fromEntries(made.map(m => [m.step, m.id])) };
+}
+const work = (m, id, ...flags) => { sync(m); ok(m.run(['start', id])); ok(m.run(['checkpoint', id, 'did it'])); return ok(m.run(['job', 'done', id, 'done', ...flags])); };
+// What CI says about a forged commit by alpha, which is then thrown away.
+function forged(m, id, event, change) {
+  const base = head(m);
+  change(); m.git('add', '-A'); forge(m, id, event, 'Trial');
+  const out = found(m, base);
+  m.git('reset', '-q', '--hard', base);
+  return out;
+}
+
+// Over the list and not over routes: a new event, or a new field in FROM_STEP, is covered without anyone adding a case.
+test('no event but the owner\'s changes what a planned child carries from its pipeline, or drops it', () => {
+  const t = signedWorld(); const { w, owner, alpha } = t;
+  const { kid } = planned(t, 'one', ['{ id: a, title: A }']);
+  sync(owner);
+  const id = kid.a; const file = fileOf(owner, id);
+  // alpha holds the child, so the refusals are about the field and not about who.
+  ownerSets(owner, file, { status: 'in-progress', claimed_by: 'alpha@m1', claimed_at: '2026-12-05T08:00:00.000Z', claim_session: 'abc' });
+  sync(alpha);
+  const to = { depends_on: 'T1', review_of: 'T1', pipeline: 'site', check: 'exit 0', review: 'beta@m2', gate: 'owner', step: 'other' };
+  assert.deepEqual(Object.keys(to).sort(), [...FROM_STEP].sort(), 'a value to forge for every field in FROM_STEP');
+  const events = Object.keys(ALLOWLIST).filter(k => !ALLOWLIST[k].owner);
+  for (const event of events) {
+    for (const field of FROM_STEP) {
+      const out = forged(alpha, id, event, () => touch(alpha, file, { [field]: to[field] }));
+      assert.ok(out.some(p => new RegExp(`(changes|sets) ${field} of ${file}`).test(p)), `${event} ${field}: ${out}`);
+    }
+    const out = forged(alpha, id, event, () => {
+      touch(alpha, file, { status: 'dropped', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }, stampLine('alpha@m1', 'dropped'));
+      fs.mkdirSync(path.join(alpha.space, path.dirname(file), 'dropped'), { recursive: true });
+      alpha.git('mv', file, path.join(path.dirname(file), 'dropped', path.basename(file)));
+    });
+    const why = event === 'dropped' ? new RegExp(`${id} is planned from step a, which only owner may drop`) : new RegExp(`(changes|sets) status of `);
+    assert.ok(out.some(p => why.test(p)), `${event} drops it: ${out}`);
+    if (event === 'dropped') assert.equal(out.length, 1, `dropped has no other reason: ${out}`);
+  }
+  // The list says it where an entry names such a field at all; `review` routing is the one exception.
+  for (const event of events) for (const [k, spec] of Object.entries(ALLOWLIST[event].fields || {}))
+    if (FROM_STEP.includes(k) && !(event === 'review' && k === 'review')) assert.ok(spec instanceof Unplanned, `${event} may change ${k} of a planned child`);
+  w.cleanup();
+});
+
+test('a gate step cannot be dropped, by the command or forged, and the owner may drop it', () => {
+  const t = signedWorld(); const { w, owner, alpha } = t;
+  const { base, id, kid } = planned(t, 'gated', ['{ id: build, title: Build }', '{ id: ship, title: Ship it, gate: owner, after: [build] }']);
+  work(alpha, kid.build);
+  ok(alpha.run(['start', kid.ship]));
+  refused(alpha, ['job', 'drop', kid.ship, 'skip'], new RegExp(`Only owner can drop ${kid.ship}, planned from step ship`));
+  refused(alpha, ['job', 'done', id, 'x'], /has open child jobs/);
+  clean(alpha, base);
+  // The owner may, and the dropped step then counts as planned.
+  sync(owner); ok(owner.run(['job', 'drop', kid.ship, 'not needed'])); sync(alpha);
+  assert.equal(ok(alpha.run(['job', 'done', id, 'x'])).status, 'done');
+  clean(alpha, base);
+  w.cleanup();
+});
+
+test('a holder cannot take away what a planned step waits on or reviews', () => {
+  const t = signedWorld(); const { w, owner, alpha } = t;
+  const { base, kid } = planned(t, 'g2', ['{ id: approve, title: Approve, gate: owner }', '{ id: deploy, title: Deploy, after: [approve] }', '{ id: look, title: Look, review_of: deploy }']);
+  for (const args of [['--depends-on', 'none'], ['--review-of', 'none']]) {
+    const target = args[0] === '--depends-on' ? kid.deploy : kid.look;
+    sync(alpha); ok(alpha.run(['job', 'edit', target, '--priority', '1'])); // an open child is otherwise editable
+    refused(alpha, ['job', 'edit', target, ...args], /Only owner can change (depends_on|review_of) of \S+, planned from step/);
+  }
+  for (const args of [['--check', 'exit 0'], ['--pipeline', 'none']])
+    refused(alpha, ['job', 'edit', kid.deploy, ...args], /planned from step deploy|a pipeline that is set/);
+  refused(alpha, ['job', 'edit', kid.look, '--review'], new RegExp(`Only owner can change review of ${kid.look}, planned from step look`));
+  assert.equal(alpha.run(['start', kid.deploy]).code, 1, 'still waits on the gate');
+  clean(alpha, base);
+  sync(owner); ok(owner.run(['job', 'edit', kid.deploy, '--depends-on', 'none']));
+  clean(owner, base);
+  w.cleanup();
+});
+
+test('a planned child the owner gave another pipeline plans it before it finishes', () => {
+  const t = signedWorld(); const { w, owner, alpha } = t;
+  ownerPipe(owner, 'gx', ['{ id: ok, title: Ok, gate: owner }'], alpha);
+  const { base, kid } = planned(t, 'plain', ['{ id: one, title: One }']);
+  sync(owner); ok(owner.run(['job', 'edit', kid.one, '--pipeline', 'gx'])); sync(alpha);
+  ok(alpha.run(['start', kid.one])); ok(alpha.run(['checkpoint', kid.one, 'did it']));
+  refused(alpha, ['job', 'done', kid.one, 'x'], /has gx steps with no job yet: ok\./);
+  const file = fileOf(alpha, kid.one);
+  const out = forged(alpha, kid.one, 'done', () => touch(alpha, file, { status: 'done', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }, stampLine('alpha@m1', 'done')));
+  assert.deepEqual(out, [`Trial ${kid.one}: Event: done on ${file}: ${kid.one} has gx steps with no job yet: ok`]);
+  // Planned, its own steps are planned children of the same pipeline, which have nothing to plan.
+  const [made] = ok(alpha.run(['job', 'plan', kid.one])).planned;
+  work(alpha, made.id);
+  sync(owner); ok(owner.run(['job', 'approve', made.id])); sync(alpha);
+  assert.equal(ok(alpha.run(['job', 'done', kid.one, 'x'])).status, 'done');
+  clean(alpha, base);
+  w.cleanup();
+});
+
+test('approving rechecks the steps: one added in review, planned or not, keeps the job from being approved', () => {
+  const t = signedWorld(); const { w, owner, alpha, beta } = t;
+  ownerPipe(owner, 'one', ['{ id: a, title: A }'], alpha, beta);
+  const base = head(alpha);
+  const g = started(beta, 'Boss');
+  sync(alpha);
+  const p = started(alpha, 'Parent', '--parent', g, '--review', '--pipeline', 'one');
+  const [a] = ok(alpha.run(['job', 'plan', p])).planned;
+  work(alpha, a.id);
+  assert.equal(ok(alpha.run(['job', 'done', p, 'x'])).status, 'review');
+  assert.equal(show(alpha, p).review, 'beta@m2');
+  ownerPipe(owner, 'one', ['{ id: a, title: A }', '{ id: b, title: B, gate: owner }'], alpha, beta);
+  const file = fileOf(beta, p);
+  const done = path.join(path.dirname(file), 'done', path.basename(file));
+  const approve = () => forged(beta, p, 'approved', () => {
+    touch(beta, file, { status: 'done', claimed_by: 'none', claimed_at: 'none', claim_session: 'none' }, stampLine('beta@m2', 'approved'));
+    fs.mkdirSync(path.join(beta.space, path.dirname(file), 'done'), { recursive: true });
+    beta.git('mv', file, done);
+  });
+  refused(beta, ['job', 'approve', p], /has one steps with no job yet: b\./);
+  assert.deepEqual(approve(), [`Trial ${p}: Event: approved on ${done}: ${p} has one steps with no job yet: b`]);
+  // Planned while in review, the new gate step is open, and that holds the approval too.
+  sync(alpha); const [b] = ok(alpha.run(['job', 'plan', p])).planned; sync(beta);
+  refused(beta, ['job', 'approve', p], new RegExp(`has open pipeline steps: ${b.id} \\(open\\)`));
+  assert.deepEqual(approve(), [`Trial ${p}: Event: approved on ${done}: ${p} has open pipeline steps: ${b.id}`]);
+  sync(owner); refused(owner, ['job', 'approve', p], /has open pipeline steps/); // the owner too
+  work(alpha, b.id);
+  sync(owner); ok(owner.run(['job', 'approve', b.id])); sync(beta);
+  assert.equal(ok(beta.run(['job', 'approve', p])).status, 'done');
+  clean(beta, base);
+  w.cleanup();
+});
+
+test('a reviewed step still routes to the parent\'s holder, who approves it', () => {
+  const t = signedWorld(); const { w, alpha, beta } = t;
+  const { base, kid } = planned(t, 'look', ['{ id: build, title: Build }', '{ id: check, title: Check, review_of: build }']);
+  assert.equal(work(beta, kid.build).status, 'review');
+  sync(alpha);
+  assert.equal(show(alpha, kid.build).review, 'alpha@m1');
+  assert.equal(ok(alpha.run(['job', 'approve', kid.build])).status, 'done');
   clean(alpha, base);
   w.cleanup();
 });

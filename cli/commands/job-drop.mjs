@@ -4,6 +4,7 @@ import { usage } from '../lib/errors.mjs';
 import { removeClaim } from '../lib/claims.mjs';
 import { changeJob, assertHolderOrOwner } from '../lib/lifecycle.mjs';
 import { closeTabs } from '../lib/launch.mjs';
+import { isPlanned } from '../lib/allowlist.mjs';
 
 export const meta = { name: 'job drop', summary: 'Drops a job, with the reason.', usage: 'solos job drop <id> "<why>"' };
 
@@ -15,6 +16,8 @@ export async function run(ctx) {
   const { job, pushed } = await changeJob(ctx, args._[0], {
     apply: job => {
       assertHolderOrOwner(space, job, exec, 'drop it');
+      // A dropped step still counts as planned, so dropping one is how its gate would be skipped.
+      if (isPlanned(job.data)) space.assertOwner(exec, `drop ${job.id}, planned from step ${job.data.step}`);
       holder = job.claimed ? job.data.claimed_by : null;
       assertTransition(job.data.status, 'dropped');
       job.set('status', 'dropped').release().append(exec, 'dropped', why).touch();
