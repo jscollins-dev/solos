@@ -27,7 +27,22 @@ const take = () => { const r = solos(verb, id); if (r.status !== 0) process.exit
 const finish = () => { solos('checkpoint', id, 'did the work'); return solos('job', 'done', id, 'finished'); };
 const git = (...a) => spawnSync('git', a, { encoding: 'utf8' });
 const jobFile = () => git('ls-files', '*/' + id + '-*.md').stdout.trim();
-const report = '{"usage":{"input_tokens":1200,"output_tokens":340},"total_cost_usd":0.25,"model":"fake"}';
+// MESS is a list of steps: ['run', ...git arguments], ['write', file, line] (appended), ['hide', file] (made unreadable),
+// ['move', from, to], ['made'] (records HEAD in MADE) and
+// ['wait'] (until the test writes FAKE_GO). '$F' is the job file and '$ID' the job.
+const mess = () => {
+  for (const [op, ...rest] of JSON.parse(process.env.MESS)) {
+    const a = rest.map(x => x.replace('$ID', id)).map(x => (x === '$F' ? jobFile() : x));
+    if (op === 'run') git(...a);
+    else if (op === 'write') fs.appendFileSync(a[0], a[1] + '\\n');
+    else if (op === 'hide') fs.chmodSync(a[0], 0);
+    else if (op === 'move') fs.renameSync(a[0], a[1]);
+    else if (op === 'wait') { fs.writeFileSync(process.env.FAKE_GO + '.waiting', ''); waitFor(process.env.FAKE_GO); }
+    else if (op === 'made') fs.appendFileSync(process.env.MADE, git('rev-parse', 'HEAD').stdout);
+    else process.exit(3);
+  }
+};
+const report = '{"usage\":{"input_tokens":1200,"output_tokens":340},"total_cost_usd":0.25,"model":"fake"}';
 switch (mode) {
   case 'work': take(); finish(); break;
   case 'report': take(); finish(); console.log('working...'); console.log(report); break;
@@ -48,6 +63,9 @@ switch (mode) {
   case 'edit-hold': take(); fs.appendFileSync(jobFile(), 'unsaved line\\n'); fs.writeFileSync(process.env.FAKE_GO + '.edited', ''); waitFor(process.env.FAKE_GO); process.exit(1);
   case 'stash-conflict': take(); fs.appendFileSync(jobFile(), 'unsaved line\\n'); fs.writeFileSync(process.env.FAKE_GO + '.edited', ''); waitFor(process.env.FAKE_GO); git('stash'); git('pull', '-q', '--rebase'); git('stash', 'pop'); process.exit(1);
   case 'edit-sleep': take(); fs.appendFileSync(jobFile(), 'half an edit\\n'); fs.writeFileSync('new-file.md', 'x'); fs.writeFileSync('.git/index.lock', ''); sleep(60000); break;
+  // Leaves the checkout as MESS says: after doing the job, or holding it.
+  case 'mess': take(); finish(); mess(); process.exit(0);
+  case 'break': take(); mess(); process.exit(1);
   default: process.exit(2);
 }
 `;

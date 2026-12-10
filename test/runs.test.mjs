@@ -95,7 +95,7 @@ test('runs files: what CI refuses from a non-owner, forged as solos and as a han
 
   // A key written twice: the parser keeps the last, so the first could carry anything. Both ways it can be made.
   const spare = line({ job: id });
-  for (const [what, text] of [['a repeated key', spare.replace('{', '{"job":"SECRET=hunter2 free text here",')], ['extra space', spare.replace(',', ',   ')]]) {
+  for (const [what, text] of [['a repeated key', spare.replace('{', '{"job":"SECRET=hunter2 free text here",')], ['extra space', spare.replace(',', ',   ')], ['another field order', JSON.stringify((({ executor, ...rest }) => ({ executor, ...rest }))(JSON.parse(spare)))]]) {
     const got = trial(alpha, () => edit(alpha, t.rel, x => x + text + '\n'), { id, date });
     assert.ok(got.some(p => /is not written as the runner writes it/.test(p)), `${what}: ${got.join('\n')}`);
   }

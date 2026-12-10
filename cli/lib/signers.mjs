@@ -51,7 +51,7 @@ import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './p
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
 import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
 import { OPEN_STATUSES, RUN } from './jobs.mjs';
-import { isRunsPath, runsFile, checkLine } from './runs.mjs';
+import { isRunsPath, runsFile, checkLine, FIELDS } from './runs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
@@ -226,7 +226,7 @@ export function checkCommits(space, range, { signers: from = null } = {}) {
           let v = null; try { v = JSON.parse(l); } catch {}
           // The parser keeps only the last of a repeated key, so the text itself must be what the fields give back.
           const why = checkLine(v, { job: t.job, executor: principal })
-            || (JSON.stringify(v) !== l ? 'is not written as the runner writes it (a repeated key or extra text); a runs line holds only its fields' : null);
+            || (JSON.stringify(Object.fromEntries(FIELDS.map(k => [k, v[k]]))) !== l ? 'is not written as the runner writes it (a repeated key, extra text or another field order); a runs line holds only its fields, in order' : null);
           if (why) add(`adds line ${was.length + i + 1} of ${c.to}, which ${why}`);
         });
       };

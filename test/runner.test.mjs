@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { runnerWorld, ok } from './helpers-runner.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
+import { gitSpawn } from './git.mjs';
 import { CLI, solosAsync } from './helpers.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -540,6 +541,153 @@ test('leftovers: a runner restarted over what its cut-short session left', async
   assert.match(body(t, id), /left uncommitted changes/);
   assert.deepEqual(t.runs(t.alpha).map(l => l.ending), ['cut-short', 'done']);
   assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+// The restore rule: whatever a session leaves, the checkout is back on its branch, clean and level with its remote,
+// every commit the session made is on the remote or under a ref of the runner's, and the job is told what was saved.
+const run = (...a) => ['run', ...a];
+const made = ['made'];
+const commit = (file, line = file) => [['write', file, line], run('add', file), run('commit', '-qm', file), made];
+const detach = run('checkout', '-q', '--detach');
+const branch = name => run('checkout', '-qb', name);
+const main = run('checkout', '-q', 'main');
+const LEFT = {
+  'a hand commit with no Job: trailer': commit('code.txt'),
+  'a hand edit of the job file, committed': [['write', '$F', 'more'], run('commit', '-qam', 'edit'), made],
+  'a commit on a new branch': [branch('side'), ...commit('s.txt')],
+  'no branch': [detach],
+  'a commit on no branch': [detach, ...commit('d.txt')],
+  'its branch deleted': [branch('side2'), run('branch', '-qD', 'main')],
+  'its upstream unset, then a commit': [run('branch', '--unset-upstream'), ...commit('u.txt')],
+  'a merge commit': [branch('m'), ...commit('m.txt'), main, ...commit('n.txt'), run('merge', '-q', '--no-edit', 'm'), made],
+  'its branch reset behind the remote': [run('reset', '-q', '--hard', 'HEAD~2')],
+  'a rebase stopped on a conflict': [branch('o'), ...commit('c.txt', 'a'), main, ...commit('c.txt', 'b'), run('rebase', '-q', 'o')],
+  'a commit, then more edits': [...commit('e.txt'), ['write', 'e.txt', 'more'], ['write', 'new.txt', 'new']],
+};
+
+test('restore: whatever a session leaves, the checkout is back, nothing is lost and the job is told', { timeout: 900000 }, () => {
+  const t = runnerWorld();
+  const MADE = path.join(t.w.root, 'made');
+  const g = (...a) => t.alpha.git(...a);
+  const contains = (ref, sha) => gitSpawn(['merge-base', '--is-ancestor', sha, ref], { cwd: t.alpha.space }).status === 0;
+  for (const [what, steps] of Object.entries(LEFT)) {
+    const id = t.newJob(what); t.release(id);
+    fs.writeFileSync(MADE, '');
+    const r = t.runner('mess', [], { MESS: JSON.stringify(steps), MADE });
+    assert.equal(r.code, 0, `${what}: ${r.stdout}${r.stderr}`); assert.equal(r.json.ending, 'done', what);
+    assert.equal(g('symbolic-ref', '--short', 'HEAD'), 'main', what);
+    assert.equal(g('status', '--porcelain', '--untracked-files=all'), '', what);
+    assert.equal(g('rev-parse', 'HEAD'), remote(t.alpha), `${what}: level with the remote, so the runs line is pushed`);
+    const refs = g('for-each-ref', '--format=%(refname)', 'refs/solos-runner/').split('\n').filter(Boolean);
+    for (const sha of fs.readFileSync(MADE, 'utf8').split('\n').filter(Boolean))
+      assert.ok(['origin/main', ...refs].some(ref => contains(ref, sha)), `${what}: commit ${sha} is lost`);
+    if (what !== 'its branch reset behind the remote') // all of it is on the remote: nothing to save or tell
+      assert.match(body(t, id), /\(note\): The session left (?!alpha@box's checkout in a state)/, what);
+    assert.equal(t.runs(t.alpha).filter(l => l.job === id).length, 1, what);
+  }
+  const c = t.check(t.alpha);
+  assert.equal(c.json.ok, true, JSON.stringify(c.json.problems));
+  t.w.cleanup();
+});
+
+test('restore: a commit that passes the check is the worker\'s work: kept and pushed, with nothing set aside', { timeout: 600000 }, () => {
+  const t = runnerWorld();
+  const id = t.newJob('Hand commit'); t.release(id);
+  const MESS = JSON.stringify([['write', 'work.txt', 'work'], run('add', 'work.txt'), run('commit', '-qm', 'Do the work', '-m', 'Job: $ID')]);
+  assert.equal(t.runner('break', [], { MESS }).json.ending, 'crashed');
+  t.sync(t.owner);
+  assert.equal(t.owner.read('work.txt'), 'work\n');
+  assert.equal(t.alpha.git('for-each-ref', 'refs/solos-runner/'), '');
+  assert.doesNotMatch(body(t, id), /The session left/);
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+test('restore: a commit that cannot go on top of what the owner wrote meanwhile is saved, and the owner\'s note stays', { timeout: 600000 }, async () => {
+  const t = runnerWorld();
+  const id = t.newJob('Meanwhile'); t.release(id);
+  const MESS = JSON.stringify([['write', '$F', 'unpushed line'], run('commit', '-qam', 'hand'), ['wait']]);
+  const going = t.runnerAsync('break', [], { MESS });
+  await until(() => fs.existsSync(t.go + '.waiting'), 'the commit');
+  t.sync(t.owner); ok(t.owner.run(['note', id, 'while you work']));
+  fs.writeFileSync(t.go, '');
+  assert.equal((await going).json.ending, 'crashed');
+  assert.equal(t.alpha.git('status', '--porcelain'), '');
+  assert.equal(t.alpha.git('rev-parse', 'HEAD'), remote(t.alpha));
+  const ref = t.alpha.git('for-each-ref', '--format=%(refname)', 'refs/solos-runner/');
+  assert.match(t.alpha.git('show', `${ref}:${fileOf(t.alpha, id)}`), /unpushed line/, 'the commit is kept');
+  const text = body(t, id);
+  assert.match(text, /while you work/); assert.match(text, /saved them as refs\/solos-runner\//); assert.doesNotMatch(text, /unpushed line/);
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+test('restore: nothing is reset while the remote cannot be reached; it is done once it can', { timeout: 600000 }, () => {
+  const t = runnerWorld();
+  const id = t.newJob('Offline'); t.release(id);
+  const url = t.alpha.git('remote', 'get-url', 'origin');
+  const MESS = JSON.stringify([branch('side'), ...commit('s.txt').slice(0, -1), ['write', 'loose.txt', 'loose'], ['move', url, `${url}.away`]]);
+  assert.equal(t.runner('break', [], { MESS }).json.ending, 'crashed');
+  const left = () => [t.alpha.git('symbolic-ref', '--short', 'HEAD'), t.alpha.git('status', '--porcelain'), t.alpha.git('stash', 'list')];
+  assert.deepEqual(left(), ['side', '?? loose.txt', ''], 'untouched');
+  nothing(t, t.runner('work'), /cannot be reached/, 'offline');
+  assert.deepEqual(left(), ['side', '?? loose.txt', '']);
+  fs.renameSync(`${url}.away`, url);
+  const r = t.runner('work');
+  assert.equal(r.json.ending, 'done', `the owed resume: ${r.stdout}${r.stderr}`);
+  assert.equal(t.alpha.git('symbolic-ref', '--short', 'HEAD'), 'main');
+  assert.match(body(t, id), /saved them as refs\/solos-runner\//);
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+// The backstop: a checkout the runner cannot clean up, in ways it was not written for. The held job still gets its
+// question, signed as the executor, and the clone it went through is removed.
+const UNUSABLE = {
+  'a tracked edit beside a file that cannot be read': [['write', 'AGENTS.md', 'edit'], ['write', 'secret.bin', 's'], ['hide', 'secret.bin']],
+  'a corrupt index': [['write', '.git/index', 'garbage']],
+  'a nested repository left behind': [run('init', '-q', 'dep'), ['write', 'dep/f', 'x']],
+  'a remote that is not there': [run('remote', 'set-url', 'origin', '/nonexistent/repo.git')],
+  'a push address that is not there': [run('remote', 'set-url', '--push', 'origin', '/nonexistent/repo.git')],
+  'a signing key that is not there': [run('config', 'user.signingkey', '/nonexistent')],
+};
+for (const [what, steps] of Object.entries(UNUSABLE)) {
+  test(`backstop: ${what}: the question reaches the job through a temporary clone`, { timeout: 600000 }, () => {
+    const t = runnerWorld();
+    const id = t.newJob('Unusable'); t.release(id);
+    const TMPDIR = path.join(t.w.root, 'tmp'); fs.mkdirSync(TMPDIR);
+    const r = t.runner('break', [], { MESS: JSON.stringify(steps), TMPDIR });
+    assert.equal(r.code, 0, r.stdout + r.stderr); assert.equal(r.json.ending, 'crashed');
+    const text = body(t, id);
+    assert.match(text, /\(note\): The session left alpha@box's checkout in a state the runner cannot clean up/);
+    assert.match(text, /\(question\): The runner started alpha@box/);
+    assert.equal(t.show(t.owner, id).status, 'waiting');
+    nothing(t, t.runner('work', [], { TMPDIR }), /cannot clean up/, 'next turn');
+    assert.equal(body(t, id), text, 'one note, one question');
+    assert.equal(t.starts().length, 1);
+    assert.deepEqual(fs.readdirSync(TMPDIR).filter(f => f.startsWith('solos-')), [], 'clones are removed');
+    const c = t.check(t.owner);
+    assert.equal(c.json.ok, true, JSON.stringify(c.json.problems));
+    t.w.cleanup();
+  });
+}
+
+// A checkout that passes for healthy and still cannot commit: the runs line waits, and does not stop what is owed.
+test('backstop: a branch that cannot be written: the runs lines wait and the question still arrives', { timeout: 600000 }, () => {
+  const t = runnerWorld();
+  const id = t.newJob('Cannot commit'); t.release(id);
+  const MESS = JSON.stringify([['write', '.git/refs/heads/main.lock', '']]);
+  for (let i = 0; i < 2; i++) {
+    const r = t.runner('break', [], { MESS }); assert.equal(r.code, 0, r.stdout + r.stderr); assert.equal(r.json.ending, 'crashed');
+    assert.equal(t.alpha.git('status', '--porcelain'), '', 'the line that could not be committed is not left in the checkout');
+  }
+  assert.match(body(t, id), /\(question\): The runner started alpha@box/);
+  assert.equal(t.state().pending.length, 2);
+  assert.equal(t.check(t.owner).json.ok, true);
+  fs.rmSync(path.join(t.alpha.space, '.git/refs/heads/main.lock'));
+  assert.equal(t.runner('work').code, 0);
+  assert.deepEqual(t.runs(t.owner).map(l => l.ending), ['crashed', 'crashed']);
   t.w.cleanup();
 });
 

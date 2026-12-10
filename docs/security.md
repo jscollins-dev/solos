@@ -98,7 +98,10 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   a guardrail with holes, not a sandbox: an agent that may run tests may run code, and the example entry in the spec
   allows `Bash(git:*)` and `Bash(solos:*)`, either of which runs any command (a git alias starting `!`, a job
   `--check` that `job done` runs). The wall is that no executor the runner starts holds a ship-tier key.
-- What it writes to the space is one runs line per session, with fixed fields only. The session's output goes to a
+- What a session leaves in the checkout is not pushed unless it passes `solos check --commits`; the rest is saved on
+  the machine, under `refs/solos-runner/` or in a stash, and never pushed. When the checkout cannot be used, the note or
+  question goes through a temporary clone, signed with the same key and under the same rules.
+- What it writes to the space is its notes and questions, and one runs line per session, with fixed fields only. The session's output goes to a
   log in the executor's state folder, with secrets redacted, and is never committed.
 
 ## Keys and access
@@ -147,6 +150,9 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   be produced to test it, so how well the pattern matches is not proven.
 - The runner's time limit kills the worker's process group. A process the agent starts in a new group or session
   escapes it. A runner killed outright leaves its worker running until the next start of the runner stops it.
+- The runner reads the checkout's signing, hook and push settings before a session to know they changed. It does not
+  watch git settings outside the checkout (the executor's own `~/.gitconfig`), which a worker running as that user can
+  change.
 - The local hooks do not refuse a hand edit to a runs file; CI does.
 - Code repos are not checked by space CI or hooks. `solos check --repo` reads them after the fact. Who made an
   unsigned commit is the git author name, and only when that name is the executor id; there is no map from email to

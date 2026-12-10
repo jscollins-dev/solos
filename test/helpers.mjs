@@ -61,7 +61,7 @@ export function world({ areas = ['development', 'marketing', 'finance'], executo
 export function solos(args, { cwd, env }) {
   const a = args.includes('--json') ? args : [...args, '--json'];
   try {
-    const stdout = execFileSync(process.execPath, [CLI, ...a], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const stdout = execFileSync(process.execPath, [CLI, ...a], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, killSignal: 'SIGKILL' });
     return { code: 0, stdout, json: safe(stdout) };
   } catch (e) {
     return { code: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || ''), json: safe(String(e.stdout || '')) };

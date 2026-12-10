@@ -4,11 +4,14 @@
 // commands (note, ask). What it keeps between runs (the lock, the current session, owed restarts, a usage pause, runs
 // lines not yet pushed, logs) lives in the state folder, never in the space.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stateDir } from './config.mjs';
+import { Space } from './space.mjs';
+import { Out } from './out.mjs';
 import { git, fetch } from './git.mjs';
 import { transact } from './txn.mjs';
 import { message } from './events.mjs';
@@ -17,7 +20,7 @@ import { readiness, statusMap, reviewOf, workedOn } from './deps.mjs';
 import { checkFreeze } from './freeze.mjs';
 import { SolosError, refuse } from './errors.mjs';
 import { agentCommand, promptFor, hasLaunch } from './launch.mjs';
-import { unverifiedRelease } from './signers.mjs';
+import { unverifiedRelease, checkCommits } from './signers.mjs';
 import { redactSecrets } from './secrets.mjs';
 import { escapeRe } from './frontmatter.mjs';
 import { makeLine, readReport, runsFile } from './runs.mjs';
@@ -33,12 +36,20 @@ const iso = d => d.toISOString().replace(/\.\d+Z$/, 'Z');
 const alive = pid => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const killGroup = (pid, sig) => { try { process.kill(-pid, sig); } catch {} };
 const hash = job => crypto.createHash('sha1').update(fs.readFileSync(job.path)).digest('hex');
+// The settings that decide how a commit is signed and pushed, and which of them differ. Names only, never values.
+const SIGNING = /^(user\.signingkey|gpg\.|commit\.gpgsign|core\.(sshcommand|hookspath)|credential\.)/;
+function changedSettings(before, after) {
+  const of = s => new Map([...s.config.filter(([k]) => SIGNING.test(k)), ['remote.pushurl', s.pushurl]].map(([k, v]) => [k, `${v}`]));
+  const a = of(before); const b = of(after);
+  return [...new Set([...a.keys(), ...b.keys()])].filter(k => a.get(k) !== b.get(k));
+}
+const look = (space, id) => { const j = findJob(space, id); return { data: j.data, claimed: j.claimed, body: j.body, hash: hash(j) }; };
 const num = (space, j) => Number(j.id.slice(space.prefix.length));
 
 export class Runner {
   // say(text): progress for people. minutes: a worker's time limit.
   constructor(space, exec, { minutes = DEFAULT_MINUTES, say = () => {} } = {}) {
-    this.space = space; this.exec = exec; this.minutes = minutes; this.say = say;
+    this.space = space; this.exec = exec; this.usable = true; this.minutes = minutes; this.say = say;
     this.entry = space.executors[exec];
     if (space.isOwner(exec)) refuse('The runner works as an executor, never as the owner.', `Run it as the executor whose jobs it starts (SOLOS_EXECUTOR), on that executor's machine.`);
     if (!this.entry) refuse(`${exec} is not in ${space.name}'s executors.json.`, `${space.owner} adds it, with a headless launch entry.`);
@@ -87,7 +98,7 @@ export class Runner {
 
   get state() {
     const f = path.join(this.dir, 'state.json');
-    try { return { jobs: {}, pending: [], session: null, pause: null, notes: [], noted: {}, ...JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch { return { jobs: {}, pending: [], session: null, pause: null, notes: [], noted: {} }; }
+    try { return { jobs: {}, pending: [], session: null, restore: null, pause: null, notes: [], noted: {}, ...JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch { return { jobs: {}, pending: [], session: null, restore: null, pause: null, notes: [], noted: {} }; }
   }
   save(s) { const f = path.join(this.dir, 'state.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(s, null, 2) + '\n'); fs.renameSync(f + '.tmp', f); }
 
@@ -95,10 +106,16 @@ export class Runner {
   // how it ended. Returns { started, job, ending, reason, code, wait }.
   async step() {
     await this.recover();
+    if (this.state.restore) this.restore(this.state.restore);
     const blocked = this.blocked();
-    if (blocked) { this.say(blocked.reason); return { started: false, ...blocked }; }
+    this.usable = !blocked; // an unusable checkout is not written to: what is owed goes through a temporary clone
+    if (blocked) {
+      this.say(blocked.reason);
+      if (blocked.code !== 3) await this.deliver();
+      return { started: false, ...blocked };
+    }
     await this.flush();
-    this.postNotes();
+    await this.postNotes();
     const s = this.state;
     if (s.pause) {
       const left = Date.parse(s.pause.until) - now();
@@ -107,9 +124,9 @@ export class Runner {
       this.say(`The pause for ${this.exec} is over.`);
       s.pause = null; this.save(s);
     }
-    if (!this.owedAsks()) return { started: false, reason: 'a question to a supervisor could not be pushed' };
+    if (!await this.owedAsks()) return { started: false, reason: 'a question to a supervisor could not be pushed' };
     const pick = this.pick();
-    this.postNotes();
+    await this.postNotes();
     if (!pick.job) {
       this.say(pick.reason === 'nothing to start' ? `Nothing released for ${this.exec} to start in ${this.space.name}.` : pick.reason);
       return { started: false, reason: pick.reason };
@@ -117,10 +134,14 @@ export class Runner {
     return this.work(pick);
   }
 
-  // Why nothing may start now, or null: uncommitted work in the checkout, no remote, or a freeze.
+  // Why nothing may start now, or null: a checkout a session left unusable, uncommitted work, no remote, or a freeze.
   blocked() {
     const root = this.space.root;
+    const left = this.state.restore;
+    if (left) return { reason: left.stuck ? `The session on ${left.job} left ${this.space.name} in a state the runner cannot clean up (${left.why}); starting nothing until it is fixed.`
+      : `The remote of ${this.space.name} cannot be reached; starting nothing until the checkout is put back after ${left.job}.` };
     const st = git(root, ['status', '--porcelain', '--untracked-files=all'], { allowFail: true });
+    if (st === null) return { reason: `git cannot read the checkout of ${this.space.name}; starting nothing until it is fixed by hand.` };
     if (st) return { reason: `${this.space.name} has uncommitted changes (${st.split('\n').map(l => l.slice(3)).slice(0, 3).join(', ')}); starting nothing until the checkout is clean.` };
     if (!fetch(root)) return { reason: `The remote of ${this.space.name} cannot be reached; starting nothing.` };
     if (git(root, ['rebase', '--quiet', '@{u}'], { allowFail: true }) === null) {
@@ -210,45 +231,219 @@ export class Runner {
   }
 
   // Notes the runner owes, posted with solos note. One that cannot be posted (a freeze, no network) is tried again.
-  postNotes() {
+  async postNotes() {
     const left = [];
     for (const n of this.state.notes) {
-      let before = null; try { before = hash(findJob(this.space, n.id)); } catch {}
-      const r = this.solos(['note', n.id, n.text]);
+      const r = await this.send('note', n.id, n.text);
       if (!r.ok) { this.say(`Could not leave a note on ${n.id}: ${r.error}`); left.push(n); continue; }
       // The runner's own note is not a change that makes a never-claimed job worth another start.
       const s = this.state;
-      if (before && s.jobs[n.id]?.skip === before) { s.jobs[n.id].skip = hash(findJob(this.space, n.id)); this.save(s); }
+      if (r.before && s.jobs[n.id]?.skip === r.before) { s.jobs[n.id].skip = r.after; this.save(s); }
     }
     const s = this.state; s.notes = left; this.save(s);
   }
 
-  // What a session left uncommitted goes to a named stash, never dropped, before the runner pulls or commits. A half
-  // done merge or rebase is stashed with it and then abandoned. Returns false while tracked files are still changed.
-  stash(session) {
-    const root = this.space.root; const id = session.job;
-    const status = () => git(root, ['status', '--porcelain', '--untracked-files=all'], { allowFail: true }) || '';
+  // Everything owed to jobs, however unusable the checkout is.
+  async deliver() {
+    this.stranded();
+    await this.postNotes();
+    await this.owedAsks();
+  }
+
+  // Runs solos note or solos ask as this executor: in the checkout, and if that is unusable or fails, in a fresh
+  // temporary clone, signed the same way. { ok, error, before, after }: the job file's hash around the command.
+  async send(command, id, text) {
+    const hashIn = space => { try { return hash(findJob(space, id)); } catch { return null; } };
+    if (this.usable) {
+      const before = hashIn(this.space);
+      const r = this.solos([command, id, text]);
+      if (r.ok) return { ok: true, before, after: hashIn(this.space) };
+      // A command that could not commit leaves its edit behind; the checkout was clean, so only that is put back.
+      try { git(this.space.root, ['checkout', '--quiet', 'HEAD', '--', findJob(this.space, id).rel], { allowFail: true }); } catch {}
+      if (this.frozen()) return r;
+      this.say(`Could not ${command} on ${id} from the checkout (${r.error}); trying from a temporary clone.`);
+    }
+    try {
+      return await this.inClone(async space => {
+        checkFreeze(this.exec);
+        const before = hashIn(space);
+        // The command itself, handed the clone: the CLI would find the job's space by its id, in the checkout.
+        const { run } = await import(`../commands/${command}.mjs`);
+        const out = new Out(true);
+        await run({ args: { _: [id, text], flags: {} }, out, space, executor: this.exec });
+        if (!out.data.pushed) return { ok: false, error: 'it could not be pushed' };
+        return { ok: true, before, after: hashIn(space) };
+      });
+    } catch (e) {
+      return { ok: false, error: e.message.split('\n')[0] };
+    }
+  }
+
+  // Calls fn with a fresh temporary clone of the space as a Space, and removes the clone. Uses the remote and the
+  // signing settings the checkout had before the session, so nothing a session did to them matters.
+  async inClone(fn) {
+    const { url, merge, config } = this.state.restore || this.state.session || this.checkoutSettings();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-runner-clone-'));
+    try {
+      git(os.tmpdir(), ['clone', '--quiet', ...config.flatMap(([k, v]) => ['-c', `${k}=${v}`]),
+        ...(merge ? ['--branch', merge.replace(/^refs\/heads\//, '')] : []), url, dir]);
+      return await fn(new Space(dir));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // A job as it stands, { data, body, hash }: from the checkout, or from a clone when the checkout is unusable.
+  // null when neither can be read.
+  async peek(id) {
+    try { return this.usable ? look(this.space, id) : await this.inClone(space => look(space, id)); } catch { return null; }
+  }
+
+  // What the checkout is before a session: its branch and what it tracks, the remote, and how it signs and connects.
+  checkoutSettings() {
+    const root = this.space.root;
+    const get = args => git(root, args, { allowFail: true }) || null;
+    const branch = get(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const remote = (branch && get(['config', `branch.${branch}.remote`])) || 'origin';
+    const url = get(['remote', 'get-url', remote]);
+    return {
+      branch, remote, merge: branch && get(['config', `branch.${branch}.merge`]),
+      url: url && !/^([\w.-]+@)?[\w.-]+:|^\//.test(url) ? path.resolve(root, url) : url,
+      head: get(['rev-parse', 'HEAD']),
+      pushurl: get(['config', `remote.${remote}.pushurl`]),
+      config: (get(['config', '--local', '--includes', '--null', '--list']) || '').split('\0').filter(Boolean)
+        .map(e => { const i = e.indexOf('\n'); return [e.slice(0, i), e.slice(i + 1)]; })
+        .filter(([k]) => /^(user|gpg|commit|credential)\.|^core\.(sshcommand|hookspath)$/.test(k)),
+    };
+  }
+
+  // After a session: puts the checkout back, and keeps what that takes until it is done. Returns true when it is.
+  restore(session) {
+    let r;
+    try { r = this.cleanUp(session); } catch (e) { r = { state: 'stuck', why: e.message.split('\n')[0], saved: [] }; }
+    const s = this.state;
+    if (r.saved.length) { const text = r.saved.join(' '); s.notes.push({ id: session.job, text }); this.say(text); }
+    s.restore = r.state === 'ok' ? null : { ...session, stuck: r.state === 'stuck', why: r.why };
+    this.save(s);
+    if (r.state === 'stuck') this.noteOnce(`stuck:${session.job}:${session.start}`, session.job,
+      `The session left ${this.exec}'s checkout in a state the runner cannot clean up (${r.why}). The runner starts nothing there until the checkout is fixed.`);
+    return r.state === 'ok';
+  }
+
+  // Puts the checkout back on its branch, clean and able to take its upstream. Commits that rebase onto the remote and
+  // pass solos check --commits are the worker's work and stay, to be pushed. Everything else is first saved, in a
+  // named stash or under refs/solos-runner/, and nothing is touched while the remote cannot be reached.
+  // { state: 'ok' | 'offline' | 'stuck', why, saved: sentences for the job's note }.
+  cleanUp(session) {
+    const root = this.space.root; const { job: id, branch, merge, remote, url } = session;
+    const saved = [];
+    const run = args => git(root, args, { allowFail: true });
+    const done = (state, why) => ({ state, why, saved });
+    const stuck = why => done('stuck', why);
+    const status = () => run(['status', '--porcelain', '--untracked-files=all']);
+    if (!branch) return stuck('it was on no branch before the session');
+    // Changed signing, hook or push settings are not the runner's to rewrite, and it must not commit or push with them.
+    const changed = changedSettings(session, this.checkoutSettings());
+    if (changed.length) return stuck(`the session changed its git settings: ${changed.join(', ')}`);
+    if (run(['fetch', '--quiet', remote]) === null)
+      return run(['ls-remote', url, 'HEAD']) === null ? done('offline') : stuck('it cannot fetch, though the remote can be reached');
+
     const gitDir = git(root, ['rev-parse', '--absolute-git-dir']);
     const has = f => fs.existsSync(path.join(gitDir, f));
-    const op = has('rebase-merge') || has('rebase-apply') ? 'rebase' : has('MERGE_HEAD') ? 'merge' : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : has('REVERT_HEAD') ? 'revert' : null;
-    if (!status() && !op) return true;
     // A worker killed inside a git command leaves its lock; nothing else works the runner's checkout.
     if (has('index.lock')) fs.renameSync(path.join(gitDir, 'index.lock'), path.join(gitDir, `index.lock.${Date.now()}`));
-    const name = `solos runner: ${id} ${session.start}`;
-    let sha = null;
-    if (status()) {
-      git(root, ['add', '-A'], { allowFail: true }); // resolves nothing for good: it lets a conflicted index be stashed
-      if (git(root, ['stash', 'push', '--include-untracked', '--quiet', '-m', name], { allowFail: true }) !== null)
-        sha = git(root, ['log', '-g', '-1', '--format=%h %gs', 'refs/stash'], { allowFail: true })?.match(/^(\w+) .*solos runner: /)?.[1] ?? null;
+    if (status() === null) return stuck('git cannot read it');
+
+    const up = `refs/remotes/${remote}/${(merge || `refs/heads/${branch}`).replace(/^refs\/heads\//, '')}`;
+    const onRemote = sha => run(['merge-base', '--is-ancestor', sha, up]) !== null;
+    // Saves a commit under a ref of its own, never over another. Throws, so nothing is reset, when it cannot.
+    const keep = (sha, why) => {
+      const base = `refs/solos-runner/${id}-${session.start.replace(/:/g, '')}`;
+      for (let n = 1; ; n++) {
+        const ref = n === 1 ? base : `${base}-${n}`;
+        const there = run(['rev-parse', '--verify', '--quiet', ref]);
+        if (there === sha) return;
+        if (there) continue;
+        git(root, ['update-ref', ref, sha, '']);
+        saved.push(`The session left commits in ${this.exec}'s checkout that ${why}, so the runner saved them as ${ref} (git log ${ref}); nothing was dropped.`);
+        return;
+      }
+    };
+
+    const op = has('rebase-merge') || has('rebase-apply') ? 'rebase' : has('MERGE_HEAD') ? 'merge' : has('CHERRY_PICK_HEAD') ? 'cherry-pick' : has('REVERT_HEAD') ? 'revert' : null;
+    // What is on HEAD but not on the branch (no branch, another branch, a half-done rebase) is saved as it is.
+    const head = run(['rev-parse', 'HEAD']);
+    const tip = run(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    if (head && head !== tip && !onRemote(head)) keep(head, `are not on ${branch}`);
+
+    if (status() || op) {
+      const name = `solos runner: ${id} ${session.start}`;
+      const top = () => run(['rev-parse', '--verify', '--quiet', 'refs/stash']);
+      const before = top();
+      // A repository inside this one (listed as "?? dir/") cannot be stashed: asking only makes an empty stash.
+      if ((status() || '').split('\n').some(l => l && !/^\?\? .*\/"?$/.test(l))) {
+        run(['add', '-A']); // resolves nothing for good: it lets a conflicted index be stashed
+        run(['stash', 'push', '--include-untracked', '--quiet', '-m', name]);
+      }
+      if (top() && top() !== before) {
+        const sha = git(root, ['rev-parse', '--short', 'refs/stash']);
+        saved.push(`The session left uncommitted changes in ${this.exec}'s checkout, so the runner moved them to the git stash "${name}" (${sha}); nothing was dropped, and git stash apply ${sha} brings them back.`);
+      }
+      if (op) run([op, op === 'rebase' ? '--abort' : '--quit']);
     }
-    if (op) git(root, [op, op === 'rebase' ? '--abort' : '--quit'], { allowFail: true });
-    const left = status();
-    const s = this.state;
-    const kept = sha ? `moved them to the git stash "${name}" (${sha}); nothing was dropped, and git stash apply ${sha} brings them back` : null;
-    const text = !left ? kept && `The session left uncommitted changes in ${this.exec}'s checkout, so the runner ${kept}.`
-      : `The session left uncommitted changes in ${this.exec}'s checkout that the runner could not all move aside${kept ? ` (it ${kept})` : ''}. It starts nothing until the checkout is clean.`;
-    if (text) { s.notes.push({ id, text }); this.save(s); this.say(text); }
-    return left.split('\n').every(l => !l || l.startsWith('??'));
+    const dirty = status();
+    if (dirty !== '') return stuck(`it has changes that cannot be moved aside: ${(dirty || '').split('\n').slice(0, 3).join(', ')}`);
+
+    const on = run(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (on !== branch) {
+      const exists = run(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+      if (run(['checkout', '--quiet', '--no-overwrite-ignore', ...(exists ? [branch] : ['-b', branch, up])]) === null) return stuck(`${branch} cannot be checked out`);
+      saved.push(`The session left ${this.exec}'s checkout on ${on ? `branch ${on}` : 'no branch'}, and the runner put it back on ${branch}.`);
+    }
+    run(['config', `branch.${branch}.remote`, remote]);
+    if (merge) run(['config', `branch.${branch}.merge`, merge]);
+    // Commits that were waiting to be pushed before the session, and that it took off the branch.
+    if (session.head && !onRemote(session.head) && run(['merge-base', '--is-ancestor', session.head, 'HEAD']) === null)
+      keep(session.head, `were waiting to be pushed and are no longer on ${branch}`);
+
+    const mine = git(root, ['rev-parse', 'HEAD']);
+    let why = null;
+    if (git(root, ['rev-list', '--count', `${up}..HEAD`]) !== '0' && git(root, ['rev-list', '--merges', '--count', `${up}..HEAD`]) !== '0')
+      why = 'include a merge'; // a rebase would drop what the merge itself changed
+    else if (run(['rebase', '--quiet', up]) === null) {
+      run(['rebase', '--abort']);
+      why = 'do not apply on top of the remote';
+    } else why = this.refusedByCheck(up);
+    if (why) {
+      keep(mine, why);
+      if (run(['reset', '--quiet', '--keep', up]) === null) return stuck(`${branch} cannot be reset to the remote`);
+    }
+    return status() === '' ? done('ok') : stuck('it is not clean after being put back');
+  }
+
+  // Why the commits waiting to be pushed would fail solos check --commits, or null. The owner is who the remote says.
+  refusedByCheck(up) {
+    const root = this.space.root;
+    if (git(root, ['rev-list', '--count', `${up}..HEAD`]) === '0') return null;
+    try {
+      const json = JSON.parse(git(root, ['show', `${up}:space.json`]));
+      const [bad] = checkCommits(Object.create(this.space, { json: { value: json } }), `${up}..HEAD`).problems;
+      return bad ? `do not pass solos check --commits (${bad.problem})` : null;
+    } catch (e) {
+      return `cannot be checked (${e.message.split('\n')[0]})`;
+    }
+  }
+
+  // A held job whose session left the checkout unusable cannot be resumed, so its supervisor is asked. Not while a
+  // usage pause on it runs: that costs nothing and asks nobody.
+  stranded() {
+    const s = this.state; const left = s.restore;
+    if (!left?.stuck || (s.pause?.job === left.job && Date.parse(s.pause.until) > now())) return;
+    const st = (s.jobs[left.job] ||= {});
+    if (st.skip) return;
+    st.ask ||= `The runner started ${this.exec} on ${left.job} and the session left ${this.exec}'s checkout in a state the runner cannot clean up (${left.why}), so it cannot start the job again. The logs are on ${this.exec}'s machine. How should it go on?`;
+    delete st.resume;
+    this.save(s);
   }
 
   // Starts the worker, waits for it, and handles how it ended.
@@ -259,8 +454,9 @@ export class Runner {
     else { const st = s.jobs[id]; if (kind === 'retry') st.tries = (st.tries || 0) + 1; delete st.resume; }
     const start = now();
     this.say(`Starting ${exec} on ${space.name}/${id} (${verb === 'start' ? 'new session' : kind === 'pause' ? 'resume after the pause' : 'resume, once'}).`);
-    const r = await this.run(cmd.agent, () => { s.session = { job: id, start: iso(start), pid: this.child.pid, model: cmd.model?.id ?? null }; this.save(s); });
-    const ending = await this.finish(this.state.session || { job: id, start: iso(start), model: cmd.model?.id ?? null }, r);
+    const checkout = this.checkoutSettings();
+    const r = await this.run(cmd.agent, () => { s.session = { ...checkout, job: id, start: iso(start), pid: this.child.pid, model: cmd.model?.id ?? null }; this.save(s); });
+    const ending = await this.finish(this.state.session || { ...checkout, job: id, start: iso(start), model: cmd.model?.id ?? null }, r);
     return { started: true, job: id, ending, reason: null };
   }
 
@@ -292,9 +488,9 @@ export class Runner {
     const log = path.join(this.dir, 'logs', `${id}-${session.start.replace(/[:]/g, '')}-${crypto.randomBytes(3).toString('hex')}.log`);
     fs.writeFileSync(log, redactSecrets(`job: ${id}\nstart: ${session.start}\nend: ${iso(end)}\nexit: ${cut ? 'runner died' : code}${timedOut ? ' (time limit)' : ''}\n\n${output}`));
     const limit = !cut && !timedOut && code !== 0 && this.limitHit(output);
-    const clean = this.stash(session);
-    if (clean && fetch(space.root)) git(space.root, ['rebase', '--quiet', '@{u}'], { allowFail: true }) ?? git(space.root, ['rebase', '--abort'], { allowFail: true });
-    const job = findJob(space, id); const d = job.data;
+    const clean = this.usable = this.restore(session);
+    const job = await this.peek(id) ?? look(space, id); // with no remote to clone, the checkout's copy has to do
+    const d = job.data;
     const held = d.claimed_by === exec && d.claim_session !== 'handoff' && d.status === 'in-progress';
     const unclaimed = (d.status === 'open' && !job.claimed) || (d.claimed_by === exec && d.claim_session === 'handoff' && ['open', 'in-progress'].includes(d.status));
     const ending = limit ? 'limit' : cut ? 'cut-short'
@@ -310,7 +506,7 @@ export class Runner {
       const until = iso(new Date(+end + (Number(this.entry.limit?.minutes) > 0 ? Number(this.entry.limit.minutes) : DEFAULT_PAUSE) * 60000));
       s.pause = { until, job: id, resume: held };
       // One note per pause: a second limit right after resuming does not add another.
-      const last = job.body.split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l) && !l.includes('(note): The session left uncommitted changes')).pop() || '';
+      const last = job.body.split('\n').filter(l => /^- \d{4}-\d\d-\d\d \d\d:\d\d /.test(l) && !/\(note\): The session left /.test(l)).pop() || '';
       if (!new RegExp(`^- \\S+ \\S+ ${escapeRe(exec)} \\(note\\): Paused: `).test(last))
         note = `Paused: ${exec} reached its usage limit. The runner starts nothing for ${exec} until ${until}, then carries on with ${id}. The job keeps its status and claim.`;
     } else if (held) {
@@ -320,15 +516,15 @@ export class Runner {
     } else if (ending === 'unclaimed') {
       note = `The runner started ${exec} on ${id} and it ended without taking the job (exit ${code}). The runner leaves ${id} until the job changes.`;
     } else delete s.jobs[id];
+    if (ending === 'unclaimed') st.skip = job.hash;
+    if (note) s.notes.push({ id, text: note });
     this.save(s);
     this.say(`${id} ended: ${ending}${code !== null && !cut ? ` (exit ${code})` : ''}. Log: ${log}`);
-    if (ending === 'unclaimed') { const s2 = this.state; (s2.jobs[id] ||= {}).skip = hash(findJob(space, id)); this.save(s2); }
-    if (note) { const s2 = this.state; s2.notes.push({ id, text: note }); this.save(s2); }
-    if (!clean) return ending; // nothing is pulled or committed over it; what is owed is posted once it is clean
-    this.postNotes();
+    if (!clean) { await this.deliver(); return ending; } // the runs line waits until the checkout can be used
+    await this.postNotes();
     if (limit) this.say(`${exec} is paused until ${s.pause.until}.`);
     await this.flush();
-    this.owedAsks();
+    await this.owedAsks();
     return ending;
   }
 
@@ -350,16 +546,17 @@ export class Runner {
     await this.finish(session, { cut: true });
   }
 
-  // Questions to a supervisor the runner owes (after a second unfinished session). False while one cannot be pushed.
-  owedAsks() {
-    const s = this.state;
-    for (const [id, st] of Object.entries(s.jobs)) {
+  // Questions to a supervisor the runner owes. False while one cannot be pushed.
+  async owedAsks() {
+    for (const [id, st] of Object.entries(this.state.jobs)) {
       if (!st.ask) continue;
-      const job = findJob(this.space, id); const d = job.data;
+      const job = await this.peek(id);
+      if (!job) { this.say(`Could not ask about ${id} yet: the job cannot be read.`); return false; }
+      const d = job.data;
       if (d.claimed_by === this.exec && d.claim_session !== 'handoff' && d.status === 'in-progress') {
-        const r = this.solos(['ask', id, st.ask]);
+        const r = await this.send('ask', id, st.ask);
         if (!r.ok) { this.say(`Could not ask about ${id}: ${r.error}`); return false; }
-        this.say(`Asked ${r.json?.waiting_on || 'the supervisor'} about ${id}.`);
+        this.say(`Asked the supervisor about ${id}.`);
       }
       const s2 = this.state; delete s2.jobs[id]; this.save(s2);
     }
@@ -372,8 +569,8 @@ export class Runner {
     for (;;) {
       const s = this.state; const p = s.pending[0];
       if (!p) return;
+      // Whatever stops the commit (a broken signing key or hook too), the line waits and what is owed still goes out.
       try { await this.commitLine(p); } catch (e) {
-        if (!(e instanceof SolosError)) throw e;
         this.say(`The runs line for ${p.job} waits on this machine: ${e.message}`);
         return;
       }
@@ -386,6 +583,7 @@ export class Runner {
     const { space, exec } = this;
     const area = findJob(space, p.job).data.area;
     const was = process.env.GIT_AUTHOR_DATE;
+    let undo = null;
     try {
       await transact(space, {
         needsPush: true,
@@ -393,12 +591,21 @@ export class Runner {
           const at = new Date(Math.floor(+now() / 1000) * 1000);
           const file = path.join(space.root, runsFile(at));
           fs.mkdirSync(path.dirname(file), { recursive: true });
-          const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+          const there = fs.existsSync(file);
+          const text = there ? fs.readFileSync(file, 'utf8') : '';
+          undo = () => {
+            if (!git(space.root, ['status', '--porcelain', '--untracked-files=all', '--', file], { allowFail: true })) return; // committed, or reset
+            git(space.root, ['reset', '--quiet', '--', file], { allowFail: true });
+            if (there) fs.writeFileSync(file, text); else fs.rmSync(file, { force: true });
+          };
           fs.writeFileSync(file, text + (text && !text.endsWith('\n') ? '\n' : '') + p.line + '\n');
           process.env.GIT_AUTHOR_DATE = `${at / 1000} +0000`;
           return { files: [file], message: message('ran', { id: p.job, area, space: space.name, executor: exec }, p.ending) };
         },
       });
+    } catch (e) {
+      undo?.();
+      throw e;
     } finally {
       if (was === undefined) delete process.env.GIT_AUTHOR_DATE; else process.env.GIT_AUTHOR_DATE = was;
     }
