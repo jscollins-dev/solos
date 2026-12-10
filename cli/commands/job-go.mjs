@@ -11,13 +11,11 @@ export async function run(ctx) {
   if (!args._[0]) usage('Which job?', meta.usage);
   space.assertOwner(exec, 'release jobs to the runner');
   const stop = !!args.flags.stop;
-  let same = false;
   const { job, pushed } = await changeJob(ctx, args._[0], {
     apply: job => {
       const d = job.data;
       if (['done', 'dropped'].includes(d.status)) refuse(`${d.id} is ${d.status}.`, `Reopen it first: solos job reopen ${d.id} "<why>".`);
-      same = stop ? d.run !== RUN : d.run === RUN;
-      if (same) refuse(`${d.id} is ${stop ? 'not released' : 'already released'} to the runner.`, `solos job show ${d.id}`);
+      if (stop ? d.run !== RUN : d.run === RUN) refuse(`${d.id} is ${stop ? 'not released' : 'already released'} to the runner.`, `solos job show ${d.id}`);
       if (stop) delete job.data.run; else job.set('run', RUN);
       job.touch();
       return { files: [job.save()], event: 'go', text: stop ? 'release stopped' : 'released to the runner' };

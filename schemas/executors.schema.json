@@ -61,7 +61,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Launch command for unattended runs: solos runner starts it. Names the tools and commands the agent may use; never a permission-bypass flag."
+            "description": "Launch command for unattended runs: solos runner starts it. Names the tools and commands the agent may use; never a flag that skips the agent's permission checks."
           },
           "model": {
             "type": "string",
