@@ -125,7 +125,7 @@ test('a worker that stops with the job held is started once more with solos resu
   t.w.cleanup();
 });
 
-test('a worker that never claims gets a note and is skipped until the job changes; one that asks is left alone', () => {
+test('a worker that never claims gets a note and is skipped until the job changes', () => {
   const t = runnerWorld();
   const id = t.newJob('Never claimed'); t.release(id);
   assert.equal(t.runner('noclaim').json.ending, 'unclaimed');
