@@ -29,6 +29,10 @@
 //      changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer the
 //      one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
 //      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
+//  10. runs files (.solos/runs/) change only by Event: ran, which appends lines at the end of the file for the UTC month
+//      of its author date and changes nothing else; each line has exactly the runs fields, names the signer (a listed
+//      executor) and the commit's Job:. No hand commit, other event or merge by a non-owner changes, moves or deletes one.
+//      Once a job exists, only the owner sets or clears its `run` (the release to the runner, solos job go).
 // A non-owner merge is judged separately: solos never makes one, so it may not say Via: solos; the job files,
 // .solos/next-id and owner files in it must be what its parents give without an edit (mergeProblems); and no two of its
 // parents may each have changed, since they split, anything the rules read (splitSides), because the commits it brings
@@ -47,6 +51,7 @@ import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './p
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
 import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
 import { OPEN_STATUSES } from './jobs.mjs';
+import { isRunsPath, runsFile, checkLine } from './runs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
@@ -139,8 +144,31 @@ export function checkCommits(space, range) {
         if (j >= 0) { changes[i] = { st: 'R', from: d.from, to: changes[j].to }; changes.splice(j, 1); if (j < i) i--; }
       }
 
+      // Rule 10: runs files. Only Event: ran appends to one, at its end, in the file for its UTC month (cli/lib/runs.mjs).
+      const runsChange = c => {
+        const where = c.st === 'R' || c.st === 'C' ? `${c.from} to ${c.to}` : c.to;
+        if (!viaSolos) return add(`changes ${where} by hand; only solos runner appends to runs files (Event: ran)`);
+        if (!listed?.runs) return add(`changes ${where} with Event: ${t.event || 'none'}; only Event: ran appends to runs files`);
+        if (c.st !== 'A' && c.st !== 'M') return add(`${{ D: 'deletes', R: 'moves', C: 'copies' }[c.st] || 'changes'} runs file ${where}; only ${space.owner} may`);
+        const date = new Date(git(root, ['log', '-1', '--format=%aI', sha]));
+        if (c.to !== runsFile(date)) return add(`adds to ${c.to}, but a commit dated ${date.toISOString()} appends to ${runsFile(date)} (its UTC month)`);
+        if (!was_?.executors[principal]) return add(`adds a runs line to ${c.to}, but ${principal} is not in executors.json`);
+        if (!was_?.job(t.job)) return add(`adds a runs line to ${c.to} for ${t.job || 'no job'}, which is not a job in ${space.name}`);
+        const was = c.st === 'A' ? [] : (show(`${parent}:${c.to}`) || '').split('\n');
+        const now = (show(`${sha}:${c.to}`) || '').split('\n');
+        if (was.some((l, i) => now[i] !== l)) return add(`changes or removes earlier lines of ${c.to}; runs lines are only appended`);
+        const added = now.slice(was.length);
+        if (!added.length) return add(`adds no line to ${c.to}`);
+        added.forEach((l, i) => {
+          let v = null; try { v = JSON.parse(l); } catch {}
+          const why = checkLine(v, { job: t.job, executor: principal });
+          if (why) add(`adds line ${was.length + i + 1} of ${c.to}, which ${why}`);
+        });
+      };
+
       // The people rules (3 to 9), for one change. The allowlist (below) then judges what the change is, once these find nothing.
       const judge = c => {
+        if (isRunsPath(c.from) || isRunsPath(c.to)) return runsChange(c);
         const isJob = isJobPath(space, c.from) || isJobPath(space, c.to);
         if (!isJob && c.to !== NEXT_ID) { if (viaSolos) add(`says Via: solos but changes ${c.to}, which solos never commits`); return; }
         if (c.to === NEXT_ID) { if (!viaSolos) add(`changes ${NEXT_ID} by hand; \`solos job new\` allocates ids`); return; }
@@ -184,6 +212,9 @@ export function checkCommits(space, range) {
           add(`changes the parent of ${c.to}, which only ${space.owner} may do once a job is created`);
         if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
           add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
+        // The release to the runner is the owner's (solos job go): nobody else sets or clears `run`.
+        if (before && after && (after.run ?? 'none') !== (before.run ?? 'none'))
+          add(`changes run of ${c.to} to ${after.run ?? 'nothing'}; only ${space.owner} releases a job to the runner (solos job go)`);
         // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer, so it never
         // answers or returns its own job. The count does not rely on these: it restarts only for the supervisor or the owner.
         if (after && after.waiting_on === principal && before?.waiting_on !== principal)
@@ -369,6 +400,7 @@ export function checkCommits(space, range) {
         }
       };
       const checkListed = c => {
+        if (isRunsPath(c.from) || isRunsPath(c.to)) return; // judged by runsChange
         if (c.to === NEXT_ID) return listed.nextId ? undefined : add(`changes ${NEXT_ID}, which ${ev} may not`);
         if (c.st === 'D') return add(`deletes job file ${c.from}; solos never deletes jobs`);
         if (c.st === 'C') return add(`copies job file ${c.from} to ${c.to}; solos never does`);
@@ -445,6 +477,11 @@ export function checkCommits(space, range) {
         else preconditions({ before: job.data, id: t.job }, t.job);
       }
       if (listed) checkNewIds();
+      if (listed?.runs) { // a runs line, and nothing else: not even a job's body
+        const other = changes.filter(c => !isRunsPath(c.from) && !isRunsPath(c.to)).map(c => c.to);
+        if (other.length) add(`says Event: ${t.event} but also changes ${other.join(', ')}; it changes only its runs file`);
+        if (!changes.some(c => isRunsPath(c.to))) add(`says Event: ${t.event} but adds no runs line`);
+      }
       if (refusedEvent && problems.length === start) add(refusedEvent);
     }
   } finally {
@@ -497,7 +534,7 @@ function traced(root, rev, file, data, who) {
 
 const mergeBases = (root, parents) => (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
 // What only the owner or solos writes: the owner's files, job files and the id counter.
-const guarded = (space, f) => f === NEXT_ID || isOwnerFile(f) || isJobPath(space, f);
+const guarded = (space, f) => f === NEXT_ID || isOwnerFile(f) || isJobPath(space, f) || isRunsPath(f);
 
 // The guarded files that a merge holds otherwise than its parents give them: a file only one side changed since the
 // merge base takes that side's version, one nobody changed keeps the base's. Two different changes to one file need an

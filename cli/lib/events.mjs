@@ -1,7 +1,7 @@
 // Commit messages with trailers, and reading them back (spec: "Commits and trailers").
 const TITLES = { created: 'Create', claimed: 'Start', checkpoint: 'Checkpoint', asked: 'Ask', answered: 'Answer', edited: 'Edit',
   released: 'Release', handoff: 'Hand off', reserved: 'Reserve', taken: 'Take', note: 'Note', done: 'Finish', review: 'Submit for review',
-  approved: 'Approve', returned: 'Return', dropped: 'Drop', reopened: 'Reopen', planned: 'Plan', 'gate-failed': 'Check failed', escalated: 'Escalate', frozen: 'Freeze', unfrozen: 'Unfreeze',
+  approved: 'Approve', returned: 'Return', dropped: 'Drop', reopened: 'Reopen', planned: 'Plan', 'gate-failed': 'Check failed', escalated: 'Escalate', go: 'Go', ran: 'Record run', frozen: 'Freeze', unfrozen: 'Unfreeze',
   space: 'Create space', prefix: 'Change job prefix', spaces: '' };
 
 // Every event name solos writes. CI keys its allowlist by these (cli/lib/allowlist.mjs).

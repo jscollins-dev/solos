@@ -61,7 +61,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Launch command for unattended runs."
+            "description": "Launch command for unattended runs: solos runner starts it. Names the tools and commands the agent may use; never a permission-bypass flag."
           },
           "model": {
             "type": "string",
@@ -95,6 +95,39 @@
                 }
               ]
             }
+          },
+          "limit": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "description": "How solos runner tells the agent ran out of usage: a pattern (a JavaScript regular expression) matched against the last 20 lines of a worker that exited non-zero. The runner then pauses for minutes (default 30).",
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minutes": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          },
+          "report": {
+            "type": "object",
+            "description": "Where solos runner finds the numbers for a runs line: dotted paths into the JSON the agent prints last. A number it cannot find is null.",
+            "properties": {
+              "tokens_in": {
+                "type": "string"
+              },
+              "tokens_out": {
+                "type": "string"
+              },
+              "cost": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
           }
         }
       }

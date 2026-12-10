@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { refuse } from './errors.mjs';
-import { findJob } from './jobs.mjs';
+import { findJob, released } from './jobs.mjs';
 import { launchModel, usesModel } from './models.mjs';
 
 const machineOf = e => e.split('@')[1] || '';
@@ -13,6 +13,21 @@ const machineOf = e => e.split('@')[1] || '';
 const IN_DIR = 'd=$1; shift; case $d in "~/"*) d=$HOME/${d#"~/"};; esac; cd "$d" && exec "$@"';
 
 export const hasLaunch = entry => !!entry && ['interactive', 'headless'].some(m => Array.isArray(entry[m]) && entry[m].length);
+
+// The prompt every start gives: take the job (start, or resume for one the agent still holds), read it, follow it.
+export const promptFor = (space, id, { verb = 'start', why = null } = {}) =>
+  `You are working job ${space.name}/${id}. Run \`solos ${verb} ${id}\`, then \`solos context ${id}\`, and follow what they print.${why ? ` ${why}` : ''}`;
+
+// The agent's command from the launch entry `entry[mode]`, with {prompt}, {id}, {space} and {model} filled in.
+// Returns { agent, model }, model being { name, id, expensive } or null. Refuses a model the entry cannot take.
+export function agentCommand(space, by, entry, job, mode, prompt) {
+  const id = job.id;
+  const model = launchModel(space, by, entry, job);
+  if (model && !usesModel(entry)) refuse(`${by} cannot choose a model: its launch entry has no {model}.`, `Leave the job's model as none (solos job edit ${id} --model none), or add {model} to its launch entry.`);
+  if (!model && usesModel(entry)) refuse(`${by}'s launch entry needs a model and none is set.`, `Set "model" for ${by} in executors.json, or solos job edit ${id} --model <name>.`);
+  const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name).replaceAll('{model}', model?.id ?? ''));
+  return { agent, model };
+}
 
 // Starts `by` on job `id` and reports it on ctx.out. mode: interactive (default) or headless.
 // A tab left from an earlier session on the same job is closed first: the job is only reserved now, so nothing in it holds a claim.
@@ -26,12 +41,16 @@ export function startExecutor(ctx, space, id, by, { mode = 'interactive', noRex 
     out.next(`${by} runs: solos start ${id}`, 'solos who');
     return false;
   }
+  // A released job is the runner's to start (solos runner on the executor's machine): never a second session from here.
+  const job = findJob(space, id);
+  if (released(space, job)) {
+    out.set('launched', false).set('runner', true);
+    out.line(`${id} is released to the runner, so the runner on ${by}'s machine starts it; nothing was opened here.`);
+    out.next(`solos job show ${id}`, 'solos who');
+    return false;
+  }
   if (!Array.isArray(entry[mode]) || !entry[mode].length) mode = mode === 'interactive' ? 'headless' : 'interactive';
-  const model = launchModel(space, by, entry, findJob(space, id));
-  if (model && !usesModel(entry)) refuse(`${by} cannot choose a model: its launch entry has no {model}.`, `Leave the job's model as none (solos job edit ${id} --model none), or add {model} to its launch entry.`);
-  if (!model && usesModel(entry)) refuse(`${by}'s launch entry needs a model and none is set.`, `Set "model" for ${by} in executors.json, or solos job edit ${id} --model <name>.`);
-  const prompt = `You are working job ${space.name}/${id}. Run \`solos start ${id}\`, then \`solos context ${id}\`, and follow what they print.${why ? ` ${why}` : ''}`;
-  const agent = entry[mode].map(a => a.replaceAll('{prompt}', prompt).replaceAll('{id}', id).replaceAll('{space}', space.name).replaceAll('{model}', model?.id ?? ''));
+  const { agent, model } = agentCommand(space, by, entry, job, mode, promptFor(space, id, { why }));
   const remote = machineOf(by) !== machineOf(me);
   const asUser = entry.user && (remote || entry.user !== os.userInfo().username) ? entry.user : null;
   const cmd = [...(asUser ? ['sudo', '-u', asUser, '-H', '--'] : []), 'bash', '-lc', IN_DIR, 'solos-work', checkoutPath(ctx, space), ...agent];

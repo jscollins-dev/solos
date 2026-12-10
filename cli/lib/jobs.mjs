@@ -111,6 +111,18 @@ export function nextIdNumber(space) {
   return nums.length ? Math.max(...nums) + 1 : 1;
 }
 
+// Released to the runner (solos job go, owner only): the job itself, or a job planned from a step of a released job.
+// A child of that child, or a child made by hand, is not released.
+export const RUN = 'runner';
+// `jobs`, when given, is the space's job list, to find the parent in.
+export function released(space, job, jobs = null) {
+  const d = job.data;
+  if (d.run === RUN) return true;
+  if (!d.step || d.step === 'none' || !d.parent || d.parent === 'none') return false;
+  if (jobs) return jobs.find(j => j.id === d.parent)?.data.run === RUN;
+  try { return findJob(space, d.parent).data.run === RUN; } catch { return false; }
+}
+
 export const slugify = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'job';
 
 export function jobDir(space, { area, project, client }) {
