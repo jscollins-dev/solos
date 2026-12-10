@@ -107,9 +107,11 @@ test('a worker that stops with the job held is started once more with solos resu
   const t = runnerWorld();
   const id = t.newJob('Crashes'); t.release(id);
   const endings = [];
-  for (let i = 0; i < 5; i++) endings.push(t.runner('crash').json.ending);
+  // The clock is pinned, so both sessions start in the same second: each still keeps its own log.
+  for (let i = 0; i < 5; i++) endings.push(t.runner('crash', [], { SOLOS_NOW: '2026-12-05T10:00:00Z' }).json.ending);
   assert.deepEqual(endings, ['crashed', 'crashed', null, null, null]);
   assert.deepEqual(t.starts().map(s => s.verb), ['start', 'resume'], 'two starts, the second a resume');
+  assert.equal(fs.readdirSync(path.join(path.dirname(t.stateFile), 'logs')).length, 2, 'one log per session');
   const job = t.show(t.owner, id);
   assert.equal(job.status, 'waiting'); assert.equal(job.waiting_on, 'owner'); assert.equal(job.claimed_by, 'alpha@box');
   const body = ok(t.owner.run(['job', 'show', id])).body;

@@ -187,7 +187,8 @@ export class Runner {
   async finish(session, { code = null, timedOut = false, output = '', stdout = '', cut = false }) {
     const { space, exec } = this; const id = session.job;
     const end = now();
-    const log = path.join(this.dir, 'logs', `${id}-${session.start.replace(/[:]/g, '')}.log`);
+    // Unique per session: a restart can begin in the same second as the session before it.
+    const log = path.join(this.dir, 'logs', `${id}-${session.start.replace(/[:]/g, '')}-${crypto.randomBytes(3).toString('hex')}.log`);
     fs.writeFileSync(log, redactSecrets(`job: ${id}\nstart: ${session.start}\nend: ${iso(end)}\nexit: ${cut ? 'runner died' : code}${timedOut ? ' (time limit)' : ''}\n\n${output}`));
     const limit = !cut && !timedOut && code !== 0 && this.limitHit(output);
     if (fetch(space.root)) git(space.root, ['rebase', '--quiet', '--autostash', '@{u}'], { allowFail: true }) ?? git(space.root, ['rebase', '--abort'], { allowFail: true });
