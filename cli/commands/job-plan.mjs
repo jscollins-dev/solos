@@ -1,5 +1,6 @@
 // solos job plan <id>: turns the job's pipeline into child jobs, one per step, in one commit. Each child records its
-// step, so planning again adds only steps not yet planned (a pipeline that gained a step) and never duplicates.
+// step, so planning again adds only steps not yet planned from the job's pipeline (one that gained a step, or another
+// pipeline the owner gave the job) and never duplicates.
 import fs from 'node:fs';
 import path from 'node:path';
 import { transact } from '../lib/txn.mjs';
@@ -10,8 +11,9 @@ import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { assertHolderOrOwner, getSection } from '../lib/lifecycle.mjs';
 import { assertModelChoice } from '../lib/models.mjs';
 import { depValue } from '../lib/deps.mjs';
+import { git } from '../lib/git.mjs';
 import { refresh } from '../lib/session.mjs';
-import { pipelineRel, isPipelineName, readPipeline } from '../lib/pipeline.mjs';
+import { pipelineRel, isPipelineName, readPipeline, plannedSteps } from '../lib/pipeline.mjs';
 
 export const meta = {
   name: 'job plan', summary: "Turns a job's pipeline into child jobs, one per step not yet planned.",
@@ -26,10 +28,13 @@ function prepare(space, exec, idArg, flags) {
   if (!d.pipeline || d.pipeline === 'none') refuse(`${d.id} has no pipeline.`, `Set one from areas/${d.area}/pipelines/: solos job edit ${d.id} --pipeline <name>.`);
   const rel = pipelineRel(d.area, d.pipeline);
   if (!isPipelineName(d.pipeline) || !fs.existsSync(space.file(rel))) refuse(`No pipeline "${d.pipeline}" in the ${d.area} area (${rel}).`, `A job is planned from a pipeline in its own area; see areas/${d.area}/pipelines/.`);
+  // CI checks the new jobs against the committed file (and a gate only binds once it is committed), so plan from nothing else.
+  if (git(space.root, ['hash-object', `--path=${rel}`, rel]) !== git(space.root, ['rev-parse', '--verify', '--quiet', `HEAD:${rel}`], { allowFail: true }))
+    refuse(`${rel} differs from the last commit.`, `Commit it first (a pipeline file is ${space.owner}'s to change), then plan again.`);
   const p = readPipeline(space, rel);
   if (p.problems.length) throw new SolosError(`${rel} has problems:\n${p.problems.map(x => `  ${x.at}: ${x.problem}`).join('\n')}`, { fix: 'Fix the pipeline file, then plan again (solos check lists the same problems).', data: { problems: p.problems } });
   for (const s of p.steps) if (s.model) assertModelChoice(space, exec, s.model, flags);
-  const planned = new Map(listJobs(space).filter(j => j.data.parent === d.id && j.data.step && j.data.step !== 'none').map(j => [j.data.step, j]));
+  const planned = plannedSteps(d.pipeline, listJobs(space).filter(j => j.data.parent === d.id));
   return { parent, rel, steps: p.steps, planned, todo: p.steps.filter(s => !planned.has(s.id)) };
 }
 

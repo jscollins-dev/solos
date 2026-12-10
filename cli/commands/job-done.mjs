@@ -1,6 +1,7 @@
 // solos job done <id> "<outcome>": finish a job, or submit it for review when review is set.
 // When the job has a check, run it first and save the output on the job (spec: "Proof"). A failing check stops an
 // executor's job done (the gate): twice back to the holder to fix, the third time to the supervisor. The owner is not stopped.
+import { unfinishedIn } from '../lib/pipeline.mjs';
 import { listJobs, assertTransition, OPEN_STATUSES } from '../lib/jobs.mjs';
 import { refuse, usage, SolosError } from '../lib/errors.mjs';
 import { removeClaim } from '../lib/claims.mjs';
@@ -34,6 +35,8 @@ export async function run(ctx) {
         refuse(`You have no checkpoint on ${d.id} since you claimed it.`, `solos checkpoint ${d.id} "<what was done>", then run job done again.`);
       const children = listJobs(space).filter(c => c.data.parent === d.id && OPEN_STATUSES.includes(c.data.status));
       if (children.length) refuse(`${d.id} has open child jobs: ${children.map(c => `${c.id} (${c.data.status})`).join(', ')}.`, 'Finish or drop them first.');
+      const unplanned = unfinishedIn(space, d, listJobs(space));
+      if (unplanned) refuse(`${d.id} ${unplanned}.`, `Run solos job plan ${d.id}, then finish the jobs it makes. Only ${space.owner} can take the pipeline off: solos job edit ${d.id} --pipeline none.`);
       const command = d.check && d.check !== 'none' ? d.check : null;
       proof = null; gate = null; // apply may run again after a pull
       if (command) {

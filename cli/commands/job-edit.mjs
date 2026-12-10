@@ -1,5 +1,5 @@
 // solos job edit <id> [flags]: change a job's fields. Status changes need a push; other edits queue offline.
-import { jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
+import { listJobs, jobDir, assertTransition, STATUSES } from '../lib/jobs.mjs';
 import { oneLine } from '../lib/frontmatter.mjs';
 import { refuse, usage } from '../lib/errors.mjs';
 import { changeJob, setSection, setNever, moveJob, assertHolderOrOwner, assertNotAwaitingAnswer } from '../lib/lifecycle.mjs';
@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import { pipelineRel, isPipelineName } from '../lib/pipeline.mjs';
 import { resolveDeps, depValue, resolveReviewOf } from '../lib/deps.mjs';
 import { checkFlag } from '../lib/proof.mjs';
+import { FROM_STEP, isPlanned } from '../lib/allowlist.mjs';
 
 export const meta = {
   name: 'job edit', summary: 'Changes a job: title, next, goal, never, check, priority, status, waiting-on, project, client, review, depends-on, review-of, pipeline.',
@@ -54,11 +55,17 @@ export async function run(ctx) {
       // A holder may add a check to a job that has none, but not change or clear one that is set: that is the gate.
       // The supervisor is not named here: the CLI lets only the holder or the owner edit a job, so it is the owner's.
       if ('check' in f && d.check && d.check !== 'none' && f.check !== d.check) space.assertOwner(exec, 'change or clear a check that is set');
+      // A set pipeline is what binds the job to its gates, so only the owner swaps or clears it.
+      if ('pipeline' in f && d.pipeline && d.pipeline !== 'none' && String(f.pipeline) !== d.pipeline) space.assertOwner(exec, 'change or clear a pipeline that is set');
+      // Only the owner clears one, so with step children there a "first" pipeline could adopt one the owner gave a child.
+      if ('pipeline' in f && (!d.pipeline || d.pipeline === 'none') && String(f.pipeline) !== 'none' && listJobs(space).some(c => c.data.parent === d.id && isPlanned(c.data)))
+        space.assertOwner(exec, `set a pipeline on ${d.id}, which has jobs planned from steps`);
       if ('status' in f || 'waiting-on' in f) assertNotAwaitingAnswer(space, job, exec, 'change its status or what it waits on');
       // A holder cannot make itself the one the job waits on: it would answer its own question.
       if ('waiting-on' in f && !space.isOwner(exec) && f['waiting-on'] === exec)
         refuse(`${exec} cannot make itself what ${d.id} waits on.`, `Wait on ${space.owner}: solos job edit ${d.id} --status waiting --waiting-on ${space.owner}.`);
       const changed = [];
+      const was = { ...d };
       if ('status' in f && f.status !== d.status) { checkStatus(id, d.status, f.status); job.set('status', f.status); changed.push('status'); }
       const waits = ['waiting', 'blocked'].includes(d.status);
       if ('waiting-on' in f) {
@@ -91,6 +98,9 @@ export async function run(ctx) {
         job.set('pipeline', name); changed.push('pipeline');
       }
       if ('review-of' in f) { job.set('review_of', resolveReviewOf(space, f['review-of'], id)); changed.push('review_of'); }
+      // A planned child's gates are in these fields, so only the owner changes them. Nothing is saved yet.
+      const gated = isPlanned(was) ? FROM_STEP.filter(k => job.data[k] !== was[k]) : [];
+      if (gated.length) space.assertOwner(exec, `change ${gated.join(', ')} of ${id}, planned from step ${was.step}`);
       job.touch();
       const files = moveJob(job, jobDir(space, d));
       const text = changed.includes('status') ? `status ${d.status}` : changed.join(', ');

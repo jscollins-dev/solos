@@ -32,11 +32,19 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 
 - Signed, with a good signature from a listed key; an `Executor:` trailer names that same signer.
 - A hand commit (anything not made by the command) names a job its signer holds.
-- Only the owner changes `allowed_signers`, `executors.json` and `space.json`.
+- Only the owner changes `allowed_signers`, `executors.json`, `space.json` and the pipeline files
+  (`areas/*/pipelines/*/README.md`).
+- On a job with a pipeline, a non-owner may set the first `pipeline` (not on a job that already has children planned
+  from steps) but not change or clear one, and cannot finish or approve the job while a step has no child job with that
+  pipeline (nor approve it while a step child is open). A gate the owner adds to a step after planning does not reach
+  the child already made. `job plan` refuses a pipeline file that differs from the last commit.
+- On a child planned from a step, a non-owner cannot change `depends_on`, `review_of`, `pipeline`, `check`, `review`,
+  `gate` or `step`, nor drop it. The one change allowed is the routing of `review` to the reviewer when the step is
+  finished: the owner for a gate step, else the holder of the parent.
 - A hand commit doesn't add, move or delete job files, or change their frontmatter or the id counter.
 - A merge commit by anyone but the owner may not say `Via: solos`, nor leave a job file, `.solos/next-id`,
-  `allowed_signers`, `executors.json` or `space.json` otherwise than its parents give it. Nor may it join two lines that
-  each changed any of those, or a pipeline file, since they split: the commits it brings in were checked without the
+  `allowed_signers`, `executors.json`, `space.json` or a pipeline file otherwise than its parents give it. Nor may it join
+  two lines that each changed any of those since they split: the commits it brings in were checked without the
   other side's changes.
 - A commit marked `Via: solos` is judged against one allowlist, keyed by its `Event:` (`cli/lib/allowlist.mjs`; spec:
   "The allowlist"). The entry for the event says which files it may add (only a new job, with the next id from
@@ -99,12 +107,10 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - CI does not re-run a job's check, so it cannot tell a forged passing `done` (or `review`) from a real one: a holder
   that writes the same change by hand skips the check. Review narrows this, since only the reviewer approves a job that
   has review set, but it does nothing for a job without it.
-- Pipeline files are not the owner's files. Anyone who may commit can edit a step's `gate` or `check` by hand, or point
-  a job they hold at another pipeline, and `job plan` then makes the children from that. CI compares each child with the
-  pipeline as it was committed, not with the one the owner meant, so a gate can be removed this way.
 - CI judges one pushed range. A commit it refused stays in the history, and later pushes are checked against the
-  `allowed_signers` that is there by then. So a failed run that names `allowed_signers`, `executors.json` or
-  `space.json` means the owner must put the file back before trusting anything after it.
+  `allowed_signers` and pipeline files that are there by then. So a failed run that names `allowed_signers`,
+  `executors.json`, `space.json` or a pipeline file means the owner must put the file back before trusting anything
+  after it.
 - A hand commit's claim (rule 3) is read from the tree it was made on. Merged from a branch made before the job
   changed hands, a commit that touches no job file still passes.
 - A relay is trusted to quote the owner. A relayed answer says it was relayed, and the owner's inbox lists every

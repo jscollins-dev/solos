@@ -8,7 +8,8 @@
 //   2. an Executor: trailer, if any, names that same principal;
 //   3. a hand commit (no Via: solos) names a job in a Job: trailer, and its signer holds the claim on that job;
 //      merge commits are exempt;
-//   4. allowed_signers, executors.json and space.json change only in commits signed by the owner;
+//   4. allowed_signers, executors.json, space.json and pipeline files (areas/*/pipelines/*/README.md) change only in
+//      commits signed by the owner;
 //   5. a hand commit does not add, delete or move job files, change their frontmatter, or change .solos/next-id;
 //   6. a commit made through solos (Via: solos) is judged against the allowlist (cli/lib/allowlist.mjs): its Event: must be
 //      listed and not owner-only, and the commit changes only what that event's entry allows: which files it adds (a new
@@ -44,13 +45,14 @@ import { isJobPath } from './guard.mjs';
 import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs';
 import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
-import { parsePipeline, pipelineRel, isPipelineName } from './pipeline.mjs';
+import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
 import { OPEN_STATUSES } from './jobs.mjs';
-import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, lineAllowed, describeSpec } from './allowlist.mjs';
+import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
 const NEXT_ID = '.solos/next-id';
 const PIPELINE = /^areas\/[^/]+\/pipelines\/[^/]+\/README\.md$/;
+const isOwnerFile = f => OWNER_FILES.includes(f) || PIPELINE.test(f);
 const ANSWER_FIELDS = ['status', 'waiting_on', 'next', 'updated'];
 const ON_ADD = ['may-claim-new', 'gate-reviewed', 'as-planned']; // conditions on a job being added
 
@@ -116,7 +118,7 @@ export function checkCommits(space, range) {
       const paths = changes.flatMap(c => [c.from, c.to]);
 
       // Rule 4.
-      const touched = OWNER_FILES.filter(f => paths.includes(f));
+      const touched = [...new Set(paths.filter(isOwnerFile))];
       if (touched.length && !owner) add(`changes ${touched.join(', ')}, which only ${space.owner} may change (signed by ${principal})`);
       else if (touched.includes('allowed_signers')) trusted = show(`${sha}:allowed_signers`) || '';
       if (owner) continue;
@@ -242,6 +244,7 @@ export function checkCommits(space, range) {
         if (spec === ABSENT) return value === undefined;
         if (value === undefined) return false;
         if (spec === ANY) return true;
+        if (spec instanceof Unplanned) return !isPlanned(before) && meets(spec.spec, value, before, now);
         if (Array.isArray(spec)) return spec.some(s => meets(s, value, before, now));
         if (typeof spec === 'object') return Object.hasOwn(spec, value) && spec[value].includes(before?.status);
         if (spec === SIGNER) return value === principal;
@@ -252,6 +255,7 @@ export function checkCommits(space, range) {
         if (spec === CHEAP) return value === 'none' || !expensive(value);
         if (spec === PARENT) return value === 'none' || !!was_.job(value);
         if (spec === JOB) return value === t.job;
+        if (spec === FIRST) return !before.pipeline || before.pipeline === 'none';
         return spec === value;
       };
       const may = (role, d) => {
@@ -285,6 +289,21 @@ export function checkCommits(space, range) {
           if (!was_.areas.includes(after.area)) return `"${after.area}" is not an area of ${space.name}`;
           return holderOf(after) && !mayClaim(principal, after.area) ? `${principal} may not claim ${after.area} jobs` : null;
         }
+        if (need === 'first-pipeline-unplanned') {
+          const first = (!before.pipeline || before.pipeline === 'none') && after.pipeline && after.pipeline !== 'none';
+          return first && was_.children(id).some(j => isPlanned(j.data)) ? `sets a pipeline on ${id}, which has jobs planned from steps, as only ${space.owner} may` : null;
+        }
+        if (need === 'steps-planned') {
+          const rel = isPipelineName(before.pipeline) ? pipelineRel(before.area, before.pipeline) : null;
+          const why = unfinishedPipeline(before, was_.job(before.parent)?.data.pipeline, rel && show(`${parent}:${rel}`),
+            plannedSteps(before.pipeline, was_.children(id)));
+          return why && `${id} ${why}`;
+        }
+        if (need === 'no-open-steps') {
+          const open = was_.children(id).filter(j => isPlanned(j.data) && OPEN_STATUSES.includes(j.data.status));
+          return open.length ? `${id} has open pipeline steps: ${open.map(j => j.data.id).join(', ')}` : null;
+        }
+        if (need === 'not-planned') return isPlanned(before) ? `${id} is planned from step ${before.step}, which only ${space.owner} may drop` : null;
         if (need === 'other-worker') return otherWorker(before, principal) ? null : `${id} reviews ${reviewOf(before)}, which ${principal} worked on`;
         if (need === 'ready') {
           if (before.status !== 'open') return null;
@@ -322,7 +341,7 @@ export function checkCommits(space, range) {
         if (!p || p.problems.length) return `${t.job} has no readable pipeline (${rel || pipeline || 'none'})`;
         const step = p.steps.find(s => s.id === child.step);
         if (!step) return `step ${child.step ?? 'none'} is not a step of ${rel}`;
-        const ids = new Map(was_.children(t.job).filter(j => j.data.step && j.data.step !== 'none').map(j => [j.data.step, j.data.id]));
+        const ids = new Map([...plannedSteps(pipeline, was_.children(t.job))].map(([s, j]) => [s, j.data.id]));
         if (ids.has(step.id)) return `step ${step.id} already has a job, ${ids.get(step.id)}`;
         const added = changes.filter(c => c.st === 'A' && isJobPath(space, c.to)).map(c => front(`${sha}:${c.to}`));
         if (added.filter(d => d.step === step.id).length > 1) return `step ${step.id} is given two jobs`;
@@ -382,9 +401,13 @@ export function checkCommits(space, range) {
         for (const k of Object.keys({ ...before, ...after }).filter(k => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]))) {
           const spec = listed.fields?.[k];
           if (spec === undefined) add(`changes ${k} of ${c.to}, which ${ev} may not`);
-          else if (!meets(spec, after?.[k], before, after))
-            add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${typeof spec === 'object' && !Array.isArray(spec)
-              ? `${Object.keys(spec).join(' or ')} only (${Object.entries(spec).map(([to, from]) => `${to} from ${from.join(' or ')}`).join(', ')})` : `${describeSpec(spec)} only`}`);
+          else if (spec instanceof Unplanned && isPlanned(before))
+            add(`changes ${k} of ${c.to}, planned from step ${before.step}, which only ${space.owner} may`);
+          else if (!meets(spec, after?.[k], before, after)) {
+            const own = spec instanceof Unplanned ? spec.spec : spec;
+            add(`sets ${k} of ${c.to} to ${after?.[k]}; ${ev} sets it to ${typeof own === 'object' && !Array.isArray(own)
+              ? `${Object.keys(own).join(' or ')} only (${Object.entries(own).map(([to, from]) => `${to} from ${from.join(' or ')}`).join(', ')})` : `${describeSpec(own)} only`}`);
+          }
         }
         const was = histOf(beforeText); const now = histOf(afterText);
         if (was.some((l, i) => now[i] !== l)) add(`changes earlier history lines of ${c.to}`);
@@ -474,7 +497,7 @@ function traced(root, rev, file, data, who) {
 
 const mergeBases = (root, parents) => (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
 // What only the owner or solos writes: the owner's files, job files and the id counter.
-const guarded = (space, f) => f === NEXT_ID || OWNER_FILES.includes(f) || isJobPath(space, f);
+const guarded = (space, f) => f === NEXT_ID || isOwnerFile(f) || isJobPath(space, f);
 
 // The guarded files that a merge holds otherwise than its parents give them: a file only one side changed since the
 // merge base takes that side's version, one nobody changed keeps the base's. Two different changes to one file need an
@@ -492,14 +515,13 @@ function mergeProblems(space, root, sha, parents) {
   }));
 }
 
-// For each parent of a merge that changed any of what the rules read (guarded files and pipelines) since the parents
-// split, those files: what its own commits touched, and how it differs from the merge base.
+// For each parent of a merge that changed any guarded file since the parents split, those files: what its own commits touched, and how it differs from the merge base.
 function splitSides(space, root, parents) {
   const bases = mergeBases(root, parents);
   return parents.map(p => {
     const own = git(root, ['log', '--format=', '--name-only', '--no-renames', '-z', p, '--not', ...parents.filter(x => x !== p)]);
     const net = bases.map(b => git(root, ['diff-tree', '-r', '--no-renames', '--name-only', '-z', b, p]));
-    return [...new Set([own, ...net].join('\0').split(/[\0\n]/))].filter(f => f && (guarded(space, f) || PIPELINE.test(f)));
+    return [...new Set([own, ...net].join('\0').split(/[\0\n]/))].filter(f => f && guarded(space, f));
   }).filter(files => files.length);
 }
 

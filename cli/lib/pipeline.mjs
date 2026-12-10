@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findCycle } from './deps.mjs';
+import { isPlanned } from './allowlist.mjs';
 
 const KEYS = ['id', 'title', 'after', 'review_of', 'gate', 'model', 'check'];
 const GATES = ['owner', 'ship'];
@@ -26,6 +27,31 @@ const unquote = v => (/^(["']).*\1$/.test(v) ? v.slice(1, -1) : v);
 
 export const pipelineRel = (area, name) => path.join('areas', area, 'pipelines', name, 'README.md');
 export const isPipelineName = s => /^[a-z0-9][a-z0-9-]*$/.test(s || '');
+
+// The children that plan a job's steps, as step id -> child: those planned from a step whose `pipeline` is still the job's.
+// A step id means nothing across pipelines, so a child of another one plans nothing here. job plan, job done, job approve
+// and CI all ask this.
+export const plannedSteps = (pipeline, children) => new Map(children.filter(c => isPlanned(c.data) && c.data.pipeline === pipeline).map(c => [c.data.step, c]));
+
+// Why a job's pipeline keeps it from being finished, or null: it has a step that `planned` (plannedSteps) lacks (a dropped
+// child counts, as for job plan), or it cannot be read. `text` is the file's, or null where there is none. A job planned from a
+// step (`step` set) only records the pipeline it came from, so while its `pipeline` is its parent's it has nothing of its
+// own to plan; one the owner has given another pipeline plans that one like any job.
+export function unfinishedPipeline({ step, pipeline }, parentPipeline, text, planned) {
+  if ((step && step !== 'none' && pipeline === parentPipeline) || text === null) return null;
+  const p = parsePipeline(text);
+  if (p.problems.length) return `has a pipeline (${pipeline}) with problems, so its steps cannot be checked`;
+  const left = p.steps.filter(s => !planned.has(s.id)).map(s => s.id);
+  return left.length ? `has ${pipeline} steps with no job yet: ${left.join(', ')}` : null;
+}
+
+// unfinishedPipeline for a job in the checkout, given every job in the space.
+export function unfinishedIn(space, d, jobs) {
+  const file = isPipelineName(d.pipeline) ? space.file(pipelineRel(d.area, d.pipeline)) : null;
+  return unfinishedPipeline(d, jobs.find(j => j.id === d.parent)?.data.pipeline,
+    file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null,
+    plannedSteps(d.pipeline, jobs.filter(j => j.data.parent === d.id)));
+}
 
 // Every pipeline file in the space, as paths relative to its root.
 export function pipelineFiles(space) {

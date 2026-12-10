@@ -14,6 +14,7 @@
 //            'asked' the job waits on it (or it is a relay for the owner).
 //   from     the statuses the job may have had before the commit.
 //   when     what other fields held before: 'none', 'set' (anything but none).
+//            A spec wrapped by fromStep() holds only on a job with no step: on a planned child the field is the owner's.
 //   needs    other conditions, each named for what the command checks (signers.mjs, `unmet`).
 //   add      the event may add job files (new jobs). Each takes its id from .solos/next-id, which the same commit
 //            advances (`nextId`). The value is what a new job's frontmatter must hold for the keys named; others are free.
@@ -38,6 +39,19 @@ export const CHEAP = Symbol('a model that is not expensive');
 export const ABSENT = Symbol('nothing: the field is not written');
 export const PARENT = Symbol('none or an existing job');
 export const JOB = Symbol('the job the Job: trailer names');
+export const FIRST = Symbol('a value where there was none');
+
+// What a planned child (a job with `step`) carries from its pipeline, and so what holds its gates. Once a job has `step`,
+// only the owner changes these. The one exception is Event: review, which routes `review` to the job's reviewer: the
+// owner for a gate, else the supervisor.
+export const FROM_STEP = ['depends_on', 'review_of', 'pipeline', 'check', 'review', 'gate', 'step'];
+export const isPlanned = data => !!data?.step && data.step !== 'none';
+export class Unplanned { constructor(spec) { this.spec = spec; } }
+// The specs for FROM_STEP fields: each applies only to a job with no step.
+const fromStep = specs => Object.fromEntries(Object.entries(specs).map(([k, spec]) => {
+  if (!FROM_STEP.includes(k)) throw new Error(`${k} is not in FROM_STEP`);
+  return [k, new Unplanned(spec)];
+}));
 
 const NONE = ['none'];
 const PRIORITY = ['1', '2', '3'];
@@ -47,7 +61,7 @@ const OWNER = { owner: true };
 const LIVE = ['open', 'in-progress', 'waiting', 'blocked', 'review'];
 const FINISHABLE = ['open', 'in-progress', 'waiting', 'blocked'];
 // What `job done` checks before it commits, whichever way it ends.
-const DONE_NEEDS = ['checkpoint', 'no-open-children', 'not-awaiting'];
+const DONE_NEEDS = ['checkpoint', 'no-open-children', 'steps-planned', 'not-awaiting'];
 
 export const ALLOWLIST = {
   created: { nextId: true, fields: {}, lines: [], needs: ['may-claim-new'], add: {
@@ -63,18 +77,18 @@ export const ALLOWLIST = {
     fields: { status: ['waiting'], waiting_on: SUPERVISOR, next: ANY, ...RESERVED, updated: ANY } },
   answered: { by: ['asked'], needs: ['relayed-limits'], lines: ['answer'],
     fields: { status: { 'in-progress': ['waiting', 'blocked'], open: ['waiting', 'blocked'] }, waiting_on: NONE, next: ANY, model: CHEAP, updated: ANY } },
-  edited: { by: ['editor'], from: LIVE, needs: ['answered-first', 'waits-consistent'], move: 'folder', lines: [], fields: {
-    title: ANY, next: ANY, check: ANY, priority: PRIORITY, waiting_on: ANY, review: [OWNER_NAME], model: CHEAP,
+  edited: { by: ['editor'], from: LIVE, needs: ['answered-first', 'waits-consistent', 'first-pipeline-unplanned'], move: 'folder', lines: [], fields: {
+    title: ANY, next: ANY, priority: PRIORITY, waiting_on: ANY, model: CHEAP,
     status: { 'in-progress': ['waiting', 'blocked', 'review'], waiting: ['in-progress'], blocked: ['in-progress'] },
-    project: ANY, client: ANY, depends_on: ANY, review_of: ANY, pipeline: ANY, updated: ANY } },
+    project: ANY, client: ANY, updated: ANY, ...fromStep({ check: ANY, review: [OWNER_NAME], depends_on: ANY, review_of: ANY, pipeline: FIRST }) } },
   released: { by: ['worker'], needs: ['trace'], fields: { status: { open: ['in-progress'] }, ...RELEASED, updated: ANY }, lines: [] },
   handoff: { by: ['worker'], fields: { claimed_by: WORKER, claimed_at: ANY, claim_session: ['handoff'], updated: ANY }, lines: ['handoff to *'] },
   review: { by: ['holder'], from: ['in-progress'], when: { review: 'set' }, needs: DONE_NEEDS, lines: ['done'],
     fields: { status: ['review'], review: REVIEWER, updated: ANY } },
   done: { by: ['holder'], from: FINISHABLE, when: { review: 'none' }, needs: DONE_NEEDS, move: 'state', lines: ['done'],
     fields: { status: ['done'], ...RELEASED, updated: ANY } },
-  approved: { by: ['reviewer'], from: ['review'], move: 'state', fields: { status: ['done'], ...RELEASED, updated: ANY }, lines: ['approved'] },
-  dropped: { by: ['holder'], from: LIVE, move: 'state', fields: { status: ['dropped'], ...RELEASED, updated: ANY }, lines: ['dropped'] },
+  approved: { by: ['reviewer'], from: ['review'], needs: ['steps-planned', 'no-open-steps'], move: 'state', fields: { status: ['done'], ...RELEASED, updated: ANY }, lines: ['approved'] },
+  dropped: { by: ['holder'], from: LIVE, needs: ['not-planned'], move: 'state', fields: { status: ['dropped'], ...RELEASED, updated: ANY }, lines: ['dropped'] },
   returned: { by: ['reviewer'], from: ['review'], lines: ['returned'],
     fields: { status: ['in-progress'], next: ANY, model: CHEAP, claimed_at: ANY, claim_session: ['handoff'], updated: ANY } },
   'gate-failed': { by: ['holder'], from: FINISHABLE, when: { check: 'set' }, needs: [...DONE_NEEDS, 'one-gate-line', 'rounds-left'], fields: { updated: ANY }, lines: ['gate'] },
@@ -87,4 +101,4 @@ export const ALLOWLIST = {
 // Whether a history line of `kind` (null for none) is one the entry lists.
 export const lineAllowed = (entry, kind) => (entry.lines || []).some(k => k === kind || (typeof k === 'string' && k.endsWith('*') && typeof kind === 'string' && kind.startsWith(k.slice(0, -1))));
 
-export const describeSpec = spec => (Array.isArray(spec) ? spec : [spec]).map(v => (typeof v === 'symbol' ? v.description : v)).join(' or ');
+export const describeSpec = spec => spec instanceof Unplanned ? describeSpec(spec.spec) : (Array.isArray(spec) ? spec : [spec]).map(v => (typeof v === 'symbol' ? v.description : v)).join(' or ');
