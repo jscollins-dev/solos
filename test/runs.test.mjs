@@ -93,6 +93,12 @@ test('runs files: what CI refuses from a non-owner, forged as solos and as a han
   const empty = trial(alpha, () => edit(alpha, 'README-x.md', () => 'x\n'), { id, date });
   assert.ok(empty.some(p => /adds no runs line/.test(p)), empty.join('\n'));
 
+  // A key written twice: the parser keeps the last, so the first could carry anything. Both ways it can be made.
+  const spare = line({ job: id });
+  for (const [what, text] of [['a repeated key', spare.replace('{', '{"job":"SECRET=hunter2 free text here",')], ['extra space', spare.replace(',', ',   ')]]) {
+    const got = trial(alpha, () => edit(alpha, t.rel, x => x + text + '\n'), { id, date });
+    assert.ok(got.some(p => /is not written as the runner writes it/.test(p)), `${what}: ${got.join('\n')}`);
+  }
   // What passes: a line exactly as the runner writes it (forged or not, it is the same commit), and the owner's own edit.
   assert.deepEqual(trial(alpha, add(line({ job: id })), { id, date }), []);
   assert.deepEqual(trial(alpha, add(line({ job: id, model: 'claude-opus-5-5', tokens_in: 10, tokens_out: 2, cost: 0.5, ending: 'crashed' })), { id, date }), []);

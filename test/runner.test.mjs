@@ -4,9 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { runnerWorld, ok } from './helpers-runner.mjs';
+import { gitAs, edit } from './helpers-c.mjs';
 import { CLI, solosAsync } from './helpers.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -362,7 +364,8 @@ test('near miss: the runner killed mid-session, then restarted: the session is r
   const id = t.newJob('Interrupted'); t.release(id);
   const env = { ...t.alpha.env, FAKE: 'hold', FAKE_LOG: t.log, FAKE_CLI: CLI, FAKE_GO: t.go };
   const p = spawn(process.execPath, [CLI, 'runner', '--once', '--json'], { cwd: t.alpha.space, env, stdio: 'ignore' });
-  await until(() => t.starts().length === 1 && t.show(t.alpha, id).status === 'in-progress', 'the worker');
+  // Poll from the owner's checkout: a pull in alpha's would race the worker's own fetch there.
+  await until(() => t.starts().length === 1 && t.show(t.owner, id).status === 'in-progress', 'the worker');
   p.kill('SIGKILL');
   await new Promise(r => p.on('close', r));
   const worker = t.state().session.pid;
@@ -406,4 +409,186 @@ test('near miss: a session that ends just after midnight on the last day of a mo
   assert.equal(t.alpha.git('log', '-1', '--format=%aI', '--grep=^Event: ran$'), '2026-12-01T00:00:05Z');
   assert.equal(t.check(t.alpha).json.ok, true);
   t.w.cleanup();
+});
+
+// A commit typed by hand to look like solos's own, pushed without a hook or CI in the way.
+function forge(m, id, change, { event = 'edited' } = {}) {
+  m.git('pull', '-q', '--rebase');
+  change();
+  m.git('add', '-A');
+  ok({ ...gitAs(m, ['commit', '-q', '--no-verify', '-m', `Forged\n\nJob: ${id}\nEvent: ${event}\nArea: development\nSpace: test\nExecutor: ${m.executor}\nSession: none\nVia: solos\n`]), json: null }, 'forge');
+  const sha = m.git('rev-parse', '--short=8', 'HEAD');
+  m.git('push', '-q');
+  return sha;
+}
+const fileOf = (m, id) => m.git('ls-files', `*/${id}-*.md`);
+const body = (t, id) => { t.sync(t.owner); return ok(t.owner.run(['job', 'show', id])).body; };
+const refusals = text => (text.match(/\(note\): The runner starts nothing under the release of/g) || []).length;
+// Nothing starts, twice over, with the failing commit named and one note on the job.
+function refused(t, id, sha, why) {
+  const before = t.starts().length;
+  for (let i = 0; i < 2; i++) nothing(t, t.runner('work'), new RegExp(`release of T\\d+ does not stand\\. Commit ${sha} .*${why.source}`), `refused: ${why}`);
+  assert.equal(t.starts().length, before, 'no worker started');
+  assert.equal(refusals(body(t, id)), 1, 'one note');
+  assert.match(body(t, id), new RegExp(`commit ${sha} does not pass`));
+}
+const addRun = s => s.replace(/^---\n([\s\S]*?)\n---/, '---\n$1\nrun: runner\n---');
+
+test('a forged release starts nothing: run set by a non-owner, or a step child made up under a released parent', () => {
+  const t = runnerWorld();
+  const id = t.newJob('Never released');
+  const sha = forge(t.beta, id, () => edit(t.beta, fileOf(t.beta, id), addRun));
+  refused(t, id, sha, /is not signed by owner/);
+
+  const p = t.newJob('Released parent'); ok(t.owner.run(['start', p])); t.release(p);
+  const k = t.newJob('Not a step');
+  const sha2 = forge(t.beta, k, () => edit(t.beta, fileOf(t.beta, k), s => s.replace(/^parent: .*$/m, `parent: ${p}`).replace(/^priority:/m, 'step: first\npriority:')));
+  refused(t, k, sha2, /changes/);
+  assert.equal(t.starts().length, 0);
+
+  // The same job starts once the owner looks and releases it.
+  t.release(id, '--stop'); t.release(id);
+  assert.equal(t.runner('work').json.job, id);
+  t.w.cleanup();
+});
+
+test('a bad commit after a release, not about run, stops that release until the owner releases again', () => {
+  const t = runnerWorld();
+  const id = t.newJob('Released'); t.release(id);
+  const other = t.newJob('Another');
+  const sha = forge(t.beta, other, () => edit(t.beta, fileOf(t.beta, other), s => s.replace(/^title: .*$/m, 'title: Hijacked').replace(/^status: open$/m, 'status: done')));
+  refused(t, id, sha, /Event: edited/);
+  t.release(id, '--stop'); t.release(id);
+  assert.equal(t.runner('work').json.job, id, 'the owner looked and released again');
+  t.w.cleanup();
+});
+
+test('a key or an owner name a non-owner gives itself does not make its release the owner\'s', () => {
+  for (const how of ['key', 'name']) {
+    const t = runnerWorld();
+    const id = t.newJob('Never released');
+    const betaKey = fs.readFileSync(t.beta.git('config', 'user.signingkey') + '.pub', 'utf8').split(/\s+/).slice(0, 2).join(' ');
+    forge(t.beta, id, () => {
+      if (how === 'key') edit(t.beta, 'allowed_signers', s => `${s}owner@evil namespaces="git" ${betaKey}\n`);
+      else edit(t.beta, 'space.json', s => s.replace('"owner": "owner"', '"owner": "beta"'));
+    });
+    const evil = how === 'key' ? { ...t.beta, env: { ...t.beta.env, SOLOS_EXECUTOR: 'owner@evil' }, run: a => t.beta.run(a, { env: { SOLOS_EXECUTOR: 'owner@evil' } }) } : t.beta;
+    ok(evil.run(['job', 'go', id]), `${how}: the command itself takes it`);
+    const before = t.starts().length;
+    nothing(t, t.runner('work'), /is not signed by owner|does not stand/, how);
+    assert.equal(t.starts().length, before, how);
+    t.w.cleanup();
+  }
+});
+
+test('leftovers: a session that ends with uncommitted files has them stashed, the job told, and the usual ending follows', () => {
+  const t = runnerWorld();
+  const id = t.newJob('Scratch'); t.release(id);
+  assert.equal(t.runner('scratch').json.ending, 'crashed');
+  assert.equal(t.alpha.git('status', '--porcelain'), '');
+  assert.match(t.alpha.git('stash', 'list'), new RegExp(`solos runner: ${id} `));
+  assert.equal(t.alpha.git('show', 'stash@{0}:scratch-notes.md'), 'half a thought', 'nothing is dropped');
+  assert.match(body(t, id), /\(note\): The session left uncommitted changes in alpha@box's checkout, so the runner moved them to the git stash "solos runner: /);
+  assert.equal(t.runner('scratch').json.ending, 'crashed', 'resumed once, as for any crash');
+  assert.match(body(t, id), /\(question\): The runner started alpha@box/);
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+test('leftovers in the job file while the owner writes to it: no conflict, whether the edit is left or already conflicted', async () => {
+  for (const mode of ['edit-hold', 'stash-conflict']) {
+    const t = runnerWorld();
+    const id = t.newJob('Edits'); t.release(id);
+    const run = t.runnerAsync(mode);
+    await until(() => fs.existsSync(t.go + '.edited'), 'the edit');
+    t.sync(t.owner); ok(t.owner.run(['note', id, 'while you work']));
+    fs.writeFileSync(t.go, '');
+    const r = await run;
+    assert.equal(r.json.ending, 'crashed', r.stdout + r.stderr);
+    assert.equal(t.alpha.git('status', '--porcelain'), '', mode);
+    assert.match(t.alpha.git('stash', 'list'), /solos runner: /);
+    assert.match(t.alpha.git('show', `stash@{0}:${fileOf(t.alpha, id)}`), /unsaved line/, 'the edit is kept');
+    const text = body(t, id);
+    assert.match(text, /while you work/); assert.match(text, /left uncommitted changes/); assert.doesNotMatch(text, /unsaved line|<<<<<<</);
+    assert.equal(t.runner('work').json.ending, 'done', `${mode}: the owed resume`);
+    assert.equal(t.check(t.alpha).json.ok, true);
+    t.w.cleanup();
+  }
+});
+
+test('leftovers: a time limit that kills an agent mid-edit, with git\'s own lock left behind', () => {
+  const t = runnerWorld();
+  const id = t.newJob('Slow edit'); t.release(id);
+  assert.equal(t.runner('edit-sleep', ['--minutes', '0.25']).json.ending, 'timed-out');
+  assert.equal(t.alpha.git('status', '--porcelain'), '');
+  assert.match(body(t, id), /left uncommitted changes/);
+  assert.equal(t.runner('work').json.ending, 'done');
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+test('leftovers: a runner restarted over what its cut-short session left', async () => {
+  const t = runnerWorld();
+  const id = t.newJob('Cut short'); t.release(id);
+  const env = { ...t.alpha.env, FAKE: 'edit-hold', FAKE_LOG: t.log, FAKE_CLI: CLI, FAKE_GO: t.go };
+  const p = spawn(process.execPath, [CLI, 'runner', '--once', '--json'], { cwd: t.alpha.space, env, stdio: 'ignore' });
+  await until(() => fs.existsSync(t.go + '.edited'), 'the edit');
+  p.kill('SIGKILL'); await new Promise(r => p.on('close', r));
+  assert.equal(t.runner('work').json.ending, 'done');
+  assert.equal(t.alpha.git('status', '--porcelain'), '');
+  assert.match(t.alpha.git('stash', 'list'), new RegExp(`solos runner: ${id} `));
+  assert.match(body(t, id), /left uncommitted changes/);
+  assert.deepEqual(t.runs(t.alpha).map(l => l.ending), ['cut-short', 'done']);
+  assert.equal(t.check(t.alpha).json.ok, true);
+  t.w.cleanup();
+});
+
+test('at max_workers the runner names the claims that fill it', () => {
+  const t = runnerWorld({ max_workers: 1 });
+  const a = t.newJob('In review', '--review'); t.release(a);
+  assert.equal(t.runner('work').json.ending, 'review');
+  const b = t.newJob('Next'); t.release(b);
+  nothing(t, t.runner('work'), new RegExp(`already holds 1 of max_workers 1 \\(${a} review\\), so ${b} waits`), 'at the bound');
+  t.w.cleanup();
+});
+
+test('a refused launch command puts one note on the job, and does not stop other jobs', () => {
+  const t = runnerWorld();
+  const bad = t.newJob('Needs a model', '--priority', '1'); t.release(bad);
+  t.sync(t.owner);
+  edit(t.owner, fileOf(t.owner, bad), s => s.replace(/^model: .*$/m, 'model: sonnet'));
+  const ex = JSON.parse(t.owner.read('executors.json'));
+  ex.executors['alpha@box'].models = { sonnet: 'claude-sonnet-5-5' };
+  edit(t.owner, 'executors.json', () => JSON.stringify(ex, null, 2) + '\n');
+  t.owner.git('commit', '-q', '--no-verify', '-am', 'a model the entry cannot take'); t.owner.git('push', '-q');
+  t.sync(t.alpha); // executors.json is read as the turn starts
+  for (let i = 0; i < 2; i++) nothing(t, t.runner('work'), /Cannot start T\d+: alpha@box cannot choose a model/, 'refused');
+  assert.equal((body(t, bad).match(/\(note\): The runner cannot start/g) || []).length, 1, 'one note');
+  const good = t.newJob('Fine'); t.release(good);
+  assert.equal(t.runner('work').json.job, good);
+  t.w.cleanup();
+});
+
+// Many runners at once, calling the lock itself, with and without a dead runner's lock to take over.
+test('the lock lets exactly one runner in, however many arrive together, over a stale lock too', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-test-lock-'));
+  const script = path.join(dir, 'take.mjs');
+  fs.writeFileSync(script, `import { Runner } from ${JSON.stringify(new URL('../cli/lib/runner.mjs', import.meta.url).href)};
+import fs from 'node:fs';
+const [dir, at] = process.argv.slice(2);
+while (Date.now() < Number(at));
+const r = Object.assign(Object.create(Runner.prototype), { dir, space: { name: 'test' }, exec: 'alpha@box' });
+try { r.lock(); } catch (e) { if (e.code !== 1) throw e; process.exit(1); }
+setTimeout(() => process.exit(0), 1500);
+`);
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  for (let round = 0; round < 12; round++) {
+    const d = path.join(dir, `r${round}`); fs.mkdirSync(d);
+    if (round % 2) fs.writeFileSync(path.join(d, 'lock.1'), String(dead));
+    const at = String(Date.now() + 700);
+    const codes = await Promise.all(Array.from({ length: 12 }, () => new Promise(r => spawn(process.execPath, [script, d, at], { stdio: 'inherit', timeout: 20000, killSignal: 'SIGKILL' })
+      .on('close', (code, signal) => r(signal ? 99 : code))))); // 99: never got an answer, killed
+    assert.deepEqual(codes.sort(), [0, ...Array(11).fill(1)], `round ${round}`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 });

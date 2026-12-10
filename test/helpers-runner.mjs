@@ -25,6 +25,8 @@ const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 const waitFor = f => { for (let i = 0; i < 600 && !fs.existsSync(f); i++) sleep(50); };
 const take = () => { const r = solos(verb, id); if (r.status !== 0) process.exit(9); };
 const finish = () => { solos('checkpoint', id, 'did the work'); return solos('job', 'done', id, 'finished'); };
+const git = (...a) => spawnSync('git', a, { encoding: 'utf8' });
+const jobFile = () => git('ls-files', '*/' + id + '-*.md').stdout.trim();
 const report = '{"usage":{"input_tokens":1200,"output_tokens":340},"total_cost_usd":0.25,"model":"fake"}';
 switch (mode) {
   case 'work': take(); finish(); break;
@@ -42,6 +44,10 @@ switch (mode) {
   case 'hold': take(); waitFor(process.env.FAKE_GO); process.exit(1);
   case 'hold-work': take(); waitFor(process.env.FAKE_GO); finish(); break;
   case 'secret': take(); console.log('token: ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9'); finish(); break;
+  case 'scratch': take(); fs.writeFileSync('scratch-notes.md', 'half a thought'); process.exit(1);
+  case 'edit-hold': take(); fs.appendFileSync(jobFile(), 'unsaved line\\n'); fs.writeFileSync(process.env.FAKE_GO + '.edited', ''); waitFor(process.env.FAKE_GO); process.exit(1);
+  case 'stash-conflict': take(); fs.appendFileSync(jobFile(), 'unsaved line\\n'); fs.writeFileSync(process.env.FAKE_GO + '.edited', ''); waitFor(process.env.FAKE_GO); git('stash'); git('pull', '-q', '--rebase'); git('stash', 'pop'); process.exit(1);
+  case 'edit-sleep': take(); fs.appendFileSync(jobFile(), 'half an edit\\n'); fs.writeFileSync('new-file.md', 'x'); fs.writeFileSync('.git/index.lock', ''); sleep(60000); break;
   default: process.exit(2);
 }
 `;

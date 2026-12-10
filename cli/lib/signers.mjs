@@ -50,7 +50,7 @@ import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs'
 import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
 import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
-import { OPEN_STATUSES } from './jobs.mjs';
+import { OPEN_STATUSES, RUN } from './jobs.mjs';
 import { isRunsPath, runsFile, checkLine } from './runs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
@@ -61,13 +61,79 @@ const isOwnerFile = f => OWNER_FILES.includes(f) || PIPELINE.test(f);
 const ANSWER_FIELDS = ['status', 'waiting_on', 'next', 'updated'];
 const ON_ADD = ['may-claim-new', 'gate-reviewed', 'as-planned']; // conditions on a job being added
 
-export function checkCommits(space, range) {
+// Who made a good signature on `sha` under the allowed_signers text `signers`, as { status, principal }.
+function signature(root, sha, signers, file) {
+  fs.writeFileSync(file, signers);
+  const [status = 'N', principal = ''] = git(root, ['-c', `gpg.ssh.allowedSignersFile=${file}`,
+    'log', '-1', '--format=%G?%n%GS', sha], { allowFail: true })?.split('\n') ?? [];
+  return { status, principal };
+}
+
+// The keys and the owner's name that can be believed at `rev`: allowed_signers and space.json's owner as first set, then
+// changed only by commits the owner signed (rule 4). A non-owner cannot add a key, or rename the owner, for itself.
+// The first version of allowed_signers that lists the owner is taken as it is. null before there is one.
+function trustAt(space, root, rev, file) {
+  const read = sha => ({
+    signers: git(root, ['show', `${sha}:allowed_signers`], { allowFail: true }) || '',
+    owner: (() => { try { return JSON.parse(git(root, ['show', `${sha}:space.json`], { allowFail: true }) || '{}').owner; } catch { return undefined; } })(),
+  });
+  const isOwner = (who, owner) => !!owner && (who === owner || who.split('@')[0] === owner);
+  let trust = null;
+  const shas = git(root, ['log', '--reverse', '--topo-order', '--full-history', '--format=%H', rev, '--', 'allowed_signers', 'space.json']).split('\n').filter(Boolean);
+  for (const sha of shas) {
+    if (!trust) {
+      const first = read(sha);
+      if (first.signers.split('\n').some(l => l.split(/\s+/)[0].split(',').some(p => isOwner(p, first.owner)))) trust = first;
+      continue;
+    }
+    const s = signature(root, sha, trust.signers, file);
+    if (s.status === 'G' && isOwner(s.principal, trust.owner)) trust = read(sha);
+  }
+  return trust;
+}
+
+// The newest commit that released job `id`: it has `run` and none of its parents did.
+function releaseCommit(space, root, id) {
+  const run = rev => tree(space, root, rev).job(id)?.data.run;
+  const shas = git(root, ['log', '--topo-order', '--full-history', '--format=%H %P', 'HEAD', '--', `:(glob)**/${id}.md`, `:(glob)**/${id}-*.md`]).split('\n').filter(Boolean);
+  for (const line of shas) {
+    const [sha, ...parents] = line.split(' ');
+    if (run(sha) === RUN && !parents.some(p => run(p) === RUN)) return sha;
+  }
+  return null;
+}
+
+// What the runner trusts (docs/spec.md, "The runner"): the release of job `id` stands only if the owner signed the
+// commit that set it and every commit from that one to HEAD passes checkCommits. null when it does, else
+// { release, commit, problem }, commit being the one that fails (null when no commit made the release).
+export function unverifiedRelease(space, id) {
+  const root = space.root;
+  const release = releaseCommit(space, root, id);
+  if (!release) return { release: null, commit: null, problem: `no commit releases ${id}` };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-trust-'));
+  try {
+    const file = path.join(tmp, 'signers');
+    const trust = git(root, ['rev-parse', '--verify', '--quiet', `${release}^`], { allowFail: true }) && trustAt(space, root, `${release}^`, file);
+    const refused = problem => ({ release, commit: release.slice(0, 8), problem });
+    if (!trust) return refused('no allowed_signers naming the owner comes before it');
+    const as = Object.create(space, { json: { value: { ...space.json, owner: trust.owner } } });
+    const s = signature(root, release, trust.signers, file);
+    if (s.status !== 'G' || !as.isOwner(s.principal)) return refused(`sets run: ${RUN} on ${id} and is not signed by ${trust.owner}`);
+    const [bad] = checkCommits(as, `${release}^..HEAD`, { signers: trust.signers }).problems;
+    return bad ? { release, commit: bad.commit, problem: bad.problem } : null;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// signers: the allowed_signers to start from, instead of the file as it was before the range.
+export function checkCommits(space, range, { signers: from = null } = {}) {
   const root = space.root;
   const shas = git(root, ['rev-list', '--reverse', range]).split('\n').filter(Boolean);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-signers-'));
   const problems = [];
   const first = shas[0] && git(root, ['rev-parse', '--verify', '--quiet', `${shas[0]}^`], { allowFail: true });
-  let trusted = (first && git(root, ['show', `${first}:allowed_signers`], { allowFail: true })) || '';
+  let trusted = from ?? ((first && git(root, ['show', `${first}:allowed_signers`], { allowFail: true })) || '');
   const show = spec => git(root, ['show', spec], { allowFail: true });
   const front = spec => { const t = show(spec); return t === null ? null : parse(t).data; };
   const holderOf = data => (data?.claimed_by && data.claimed_by !== 'none' ? data.claimed_by : null);
@@ -80,10 +146,7 @@ export function checkCommits(space, range) {
       const parents = git(root, ['log', '-1', '--format=%P', sha]).split(' ').filter(Boolean);
       const parent = parents[0] || null;
       const signers = path.join(tmp, `${short}.signers`);
-      fs.writeFileSync(signers, trusted);
-
-      const [status = 'N', principal = ''] = git(root, ['-c', `gpg.ssh.allowedSignersFile=${signers}`,
-        'log', '-1', '--format=%G?%n%GS', sha], { allowFail: true })?.split('\n') ?? [];
+      const { status, principal } = signature(root, sha, trusted, signers);
       if (status !== 'G') {
         add(status === 'N' ? 'is not signed' : `has no good signature from a key in allowed_signers (status ${status}${principal ? `, signer ${principal}` : ''})`);
         continue;
@@ -161,7 +224,9 @@ export function checkCommits(space, range) {
         if (!added.length) return add(`adds no line to ${c.to}`);
         added.forEach((l, i) => {
           let v = null; try { v = JSON.parse(l); } catch {}
-          const why = checkLine(v, { job: t.job, executor: principal });
+          // The parser keeps only the last of a repeated key, so the text itself must be what the fields give back.
+          const why = checkLine(v, { job: t.job, executor: principal })
+            || (JSON.stringify(v) !== l ? 'is not written as the runner writes it (a repeated key or extra text); a runs line holds only its fields' : null);
           if (why) add(`adds line ${was.length + i + 1} of ${c.to}, which ${why}`);
         });
       };

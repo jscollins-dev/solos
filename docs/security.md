@@ -86,14 +86,18 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 
 `solos runner` starts agents with nobody watching, so it is built to add no power of its own:
 
-- It starts only what the owner released (`solos job go`), and the steps planned from it.
+- It starts only what the owner released (`solos job go`), and the steps planned from it. It does not take `main`'s
+  word for it: the release must be a commit the owner signed, with every commit since passing `solos check --commits`,
+  judged with keys that only the owner's signed commits can change. What was already there when the owner released is
+  covered by the release. The first `allowed_signers` listing the owner is taken as it is.
 - It runs as one executor, with that executor's key, in that executor's checkout. It refuses to run as the owner and
   never uses `sudo`. It changes jobs only through solos commands (`note`, `ask`), so every rule above applies to it.
 - The agent it starts is the executor's `headless` launch entry, an owner file. That entry names the tools and
   commands the agent may use and the agent denies the rest; it never carries a flag that skips the agent's permission
   checks. The core does not read the entry's flags (it does not know the agent), so this is the owner's to keep. It is
-  a guardrail, not a wall: an agent that may run tests may run code. The wall is that no executor the runner starts
-  holds a ship-tier key.
+  a guardrail with holes, not a sandbox: an agent that may run tests may run code, and the example entry in the spec
+  allows `Bash(git:*)` and `Bash(solos:*)`, either of which runs any command (a git alias starting `!`, a job
+  `--check` that `job done` runs). The wall is that no executor the runner starts holds a ship-tier key.
 - What it writes to the space is one runs line per session, with fixed fields only. The session's output goes to a
   log in the executor's state folder, with secrets redacted, and is never committed.
 
