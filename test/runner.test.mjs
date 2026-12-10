@@ -644,21 +644,31 @@ test('restore: nothing is reset while the remote cannot be reached; it is done o
 
 // The backstop: a checkout the runner cannot clean up, in ways it was not written for. The held job still gets its
 // question, signed as the executor, and the clone it went through is removed.
+// Each: the steps that break the checkout, and a check that it is still broken, so a break that did not take or did not
+// last fails as that and not as a missing note. The index is overwritten: git skips bytes appended to it whenever the
+// old checksum happens to read as the name of an optional extension.
 const UNUSABLE = {
-  'a tracked edit beside a file that cannot be read': [['write', 'AGENTS.md', 'edit'], ['write', 'secret.bin', 's'], ['hide', 'secret.bin']],
-  'a corrupt index': [['write', '.git/index', 'garbage']],
-  'a nested repository left behind': [run('init', '-q', 'dep'), ['write', 'dep/f', 'x']],
-  'a remote that is not there': [run('remote', 'set-url', 'origin', '/nonexistent/repo.git')],
-  'a push address that is not there': [run('remote', 'set-url', '--push', 'origin', '/nonexistent/repo.git')],
-  'a signing key that is not there': [run('config', 'user.signingkey', '/nonexistent')],
+  'a tracked edit beside a file that cannot be read': [[['write', 'AGENTS.md', 'edit'], ['write', 'secret.bin', 's'], ['hide', 'secret.bin']],
+    m => { assert.match(m.read('AGENTS.md'), /^edit$/m); assert.throws(() => m.read('secret.bin'), { code: 'EACCES' }); }],
+  'a corrupt index': [[['overwrite', '.git/index', 'garbage']],
+    m => assert.notEqual(gitSpawn(['status'], { cwd: m.space }).status, 0, 'the index is still readable')],
+  'a nested repository left behind': [[run('init', '-q', 'dep'), ['write', 'dep/f', 'x']],
+    m => assert.match(m.git('status', '--porcelain'), /^\?\? dep\/$/m)],
+  'a remote that is not there': [[run('remote', 'set-url', 'origin', '/nonexistent/repo.git')],
+    m => assert.equal(m.git('remote', 'get-url', 'origin'), '/nonexistent/repo.git')],
+  'a push address that is not there': [[run('remote', 'set-url', '--push', 'origin', '/nonexistent/repo.git')],
+    m => assert.equal(m.git('remote', 'get-url', '--push', 'origin'), '/nonexistent/repo.git')],
+  'a signing key that is not there': [[run('config', 'user.signingkey', '/nonexistent')],
+    m => assert.equal(m.git('config', 'user.signingkey'), '/nonexistent')],
 };
-for (const [what, steps] of Object.entries(UNUSABLE)) {
+for (const [what, [steps, stillBroken]] of Object.entries(UNUSABLE)) {
   test(`backstop: ${what}: the question reaches the job through a temporary clone`, { timeout: 600000 }, () => {
     const t = runnerWorld();
     const id = t.newJob('Unusable'); t.release(id);
     const TMPDIR = path.join(t.w.root, 'tmp'); fs.mkdirSync(TMPDIR);
     const r = t.runner('break', [], { MESS: JSON.stringify(steps), TMPDIR });
     assert.equal(r.code, 0, r.stdout + r.stderr); assert.equal(r.json.ending, 'crashed');
+    stillBroken(t.alpha);
     const text = body(t, id);
     assert.match(text, /\(note\): The session left alpha@box's checkout in a state the runner cannot clean up/);
     assert.match(text, /\(question\): The runner started alpha@box/);
@@ -678,14 +688,16 @@ test('backstop: a branch that cannot be written: the runs lines wait and the que
   const t = runnerWorld();
   const id = t.newJob('Cannot commit'); t.release(id);
   const MESS = JSON.stringify([['write', '.git/refs/heads/main.lock', '']]);
+  const lock = path.join(t.alpha.space, '.git/refs/heads/main.lock');
   for (let i = 0; i < 2; i++) {
     const r = t.runner('break', [], { MESS }); assert.equal(r.code, 0, r.stdout + r.stderr); assert.equal(r.json.ending, 'crashed');
+    assert.ok(fs.existsSync(lock), 'the branch is still locked');
     assert.equal(t.alpha.git('status', '--porcelain'), '', 'the line that could not be committed is not left in the checkout');
   }
   assert.match(body(t, id), /\(question\): The runner started alpha@box/);
   assert.equal(t.state().pending.length, 2);
   assert.equal(t.check(t.owner).json.ok, true);
-  fs.rmSync(path.join(t.alpha.space, '.git/refs/heads/main.lock'));
+  fs.rmSync(lock);
   assert.equal(t.runner('work').code, 0);
   assert.deepEqual(t.runs(t.owner).map(l => l.ending), ['crashed', 'crashed']);
   t.w.cleanup();

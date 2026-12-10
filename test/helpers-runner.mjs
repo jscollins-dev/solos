@@ -27,14 +27,15 @@ const take = () => { const r = solos(verb, id); if (r.status !== 0) process.exit
 const finish = () => { solos('checkpoint', id, 'did the work'); return solos('job', 'done', id, 'finished'); };
 const git = (...a) => spawnSync('git', a, { encoding: 'utf8' });
 const jobFile = () => git('ls-files', '*/' + id + '-*.md').stdout.trim();
-// MESS is a list of steps: ['run', ...git arguments], ['write', file, line] (appended), ['hide', file] (made unreadable),
-// ['move', from, to], ['made'] (records HEAD in MADE) and
+// MESS is a list of steps: ['run', ...git arguments], ['write', file, line] (appended), ['overwrite', file, line]
+// (replaces what is there), ['hide', file] (made unreadable), ['move', from, to], ['made'] (records HEAD in MADE) and
 // ['wait'] (until the test writes FAKE_GO). '$F' is the job file and '$ID' the job.
 const mess = () => {
   for (const [op, ...rest] of JSON.parse(process.env.MESS)) {
     const a = rest.map(x => x.replace('$ID', id)).map(x => (x === '$F' ? jobFile() : x));
     if (op === 'run') git(...a);
     else if (op === 'write') fs.appendFileSync(a[0], a[1] + '\\n');
+    else if (op === 'overwrite') fs.writeFileSync(a[0], a[1] + '\\n');
     else if (op === 'hide') fs.chmodSync(a[0], 0);
     else if (op === 'move') fs.renameSync(a[0], a[1]);
     else if (op === 'wait') { fs.writeFileSync(process.env.FAKE_GO + '.waiting', ''); waitFor(process.env.FAKE_GO); }
