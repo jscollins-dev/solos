@@ -40,6 +40,7 @@ const mess = () => {
     else if (op === 'hide') fs.chmodSync(a[0], 0);
     else if (op === 'move') fs.renameSync(a[0], a[1]);
     else if (op === 'wait') { fs.writeFileSync(process.env.FAKE_GO + '.waiting', ''); waitFor(process.env.FAKE_GO); }
+    else if (op === 'print') console.log(a[0]);
     else if (op === 'made') fs.appendFileSync(process.env.MADE, git('rev-parse', 'HEAD').stdout);
     else process.exit(3);
   }
@@ -58,6 +59,14 @@ switch (mode) {
   case 'limit-claimed': take(); console.log('Claude usage limit reached|1767225600'); process.exit(1);
   case 'quote': take(); console.log('The docs say: "Claude usage limit reached" is printed when out of usage.'); for (let i = 0; i < 30; i++) console.log('step ' + i); finish(); break;
   case 'gate': take(); solos('checkpoint', id, 'tried'); for (let i = 0; i < 3; i++) solos('job', 'done', id, 'try ' + i); break;
+  case 'tour-check': {
+    take(); solos('context', id); solos('checkpoint', id, 'tried');
+    if (solos('job', 'done', id, 'too early').status === 0) process.exit(8);
+    fs.writeFileSync(process.env.FAKE_GO + '.pass', '');
+    process.exit(solos('job', 'done', id, 'finished').status);
+  }
+  case 'tour-ask': take(); solos('context', id); solos('checkpoint', id, 'stuck'); process.exit(solos('ask', id, 'which way?').status);
+  case 'tour-end': take(); solos('checkpoint', id, 'stopping'); process.exit(solos('end', id).status);
   case 'hold': take(); waitFor(process.env.FAKE_GO); process.exit(1);
   case 'hold-work': take(); waitFor(process.env.FAKE_GO); finish(); break;
   case 'secret': take(); console.log('token: ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9'); finish(); break;

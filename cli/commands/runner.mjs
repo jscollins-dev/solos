@@ -3,7 +3,7 @@
 // --once does one turn and exits; without it the runner keeps going, waiting --poll seconds when nothing is ready.
 import { Runner, DEFAULT_MINUTES } from '../lib/runner.mjs';
 import { SolosError, usage } from '../lib/errors.mjs';
-import { writeStdout } from '../lib/out.mjs';
+import { writeStdout, writeStderr } from '../lib/out.mjs';
 
 export const meta = {
   name: 'runner', booleans: ['once'], freezeCheck: false, // it checks the freeze before every start, and waits it out
@@ -24,7 +24,7 @@ export async function run(ctx) {
   const poll = number(args.flags.poll, 'poll', 60);
   const said = [];
   const say = text => { said.push(text); if (!once && !out.json) writeStdout(text + '\n'); };
-  const runner = new Runner(ctx.space, ctx.executor, { minutes, say });
+  const runner = new Runner(ctx.space, ctx.executor, { minutes, say, warn: text => writeStderr(text + '\n') });
   runner.lock();
   const stop = () => { runner.stopWorker(); runner.unlock(); process.exit(143); }; // the session is recorded on the next start
   process.on('SIGTERM', stop); process.on('SIGINT', stop);

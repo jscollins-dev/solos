@@ -101,6 +101,9 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
 - What a session leaves in the checkout is not pushed unless it passes `solos check --commits`; the rest is saved on
   the machine, under `refs/solos-runner/` or in a stash, and never pushed. When the checkout cannot be used, the note or
   question goes through a temporary clone, signed with the same key and under the same rules.
+- A session that changes any git setting in effect in the checkout gets nothing sent at all, by the checkout or by a
+  clone: what is owed waits until the settings are put back. Settings and URLs the runner captured are never process
+  arguments, and are redacted from what it prints.
 - What it writes to the space is its notes and questions, and one runs line per session, with fixed fields only. The session's output goes to a
   log in the executor's state folder, with secrets redacted, and is never committed.
 
@@ -150,9 +153,13 @@ Commits are verified against `allowed_signers` as it stood before the push, so a
   be produced to test it, so how well the pattern matches is not proven.
 - The runner's time limit kills the worker's process group. A process the agent starts in a new group or session
   escapes it. A runner killed outright leaves its worker running until the next start of the runner stops it.
-- The runner reads the checkout's signing, hook and push settings before a session to know they changed. It does not
-  watch git settings outside the checkout (the executor's own `~/.gitconfig`), which a worker running as that user can
-  change.
+- A worker runs as the same user as the runner, so one with a shell can still reach it by other routes, such as
+  `~/.ssh/config`, `.git/hooks` or the runner's state folder. The walls are the headless entry's tool list and a
+  separate Linux user: every executor the runner starts unattended has its own Linux user that holds only its own
+  signing key, its own checkout and a deploy key for its own space, never a user shared with another executor.
+- A person who changes git settings while a session runs leaves the checkout unusable, with what is owed held, until it
+  is put back. Change settings only when no session is running: a change made between sessions is the new normal, since
+  the settings are captured when each session starts.
 - The local hooks do not refuse a hand edit to a runs file; CI does.
 - Code repos are not checked by space CI or hooks. `solos check --repo` reads them after the fact. Who made an
   unsigned commit is the git author name, and only when that name is the executor id; there is no map from email to
