@@ -19,6 +19,7 @@ import { listJobs, findJob, released, OPEN_STATUSES } from './jobs.mjs';
 import { readiness, statusMap, reviewOf, workedOn } from './deps.mjs';
 import { checkFreeze } from './freeze.mjs';
 import { SolosError, refuse } from './errors.mjs';
+import { unfinishedIn, plannedSteps } from './pipeline.mjs';
 import { agentCommand, promptFor, hasLaunch } from './launch.mjs';
 import { unverifiedRelease, checkCommits } from './signers.mjs';
 import { redactSecrets } from './secrets.mjs';
@@ -36,20 +37,42 @@ const iso = d => d.toISOString().replace(/\.\d+Z$/, 'Z');
 const alive = pid => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const killGroup = (pid, sig) => { try { process.kill(-pid, sig); } catch {} };
 const hash = job => crypto.createHash('sha1').update(fs.readFileSync(job.path)).digest('hex');
-// The settings that decide how a commit is signed and pushed, and which of them differ. Names only, never values.
-const SIGNING = /^(user\.signingkey|gpg\.|commit\.gpgsign|core\.(sshcommand|hookspath)|credential\.)/;
-function changedSettings(before, after) {
-  const of = s => new Map([...s.config.filter(([k]) => SIGNING.test(k)), ['remote.pushurl', s.pushurl]].map(([k, v]) => [k, `${v}`]));
+// Git settings are compared whole, so no key has to be on a list. Only what ordinary git commands write for a branch is
+// ignored. Config passed on the command line or in the environment is the runner's own, which no session can change.
+const ORDINARY = /^branch\..+\.(remote|merge|rebase)$/;
+function differing(before, after) {
+  if (!before || !after) return ['(git cannot read them)'];
+  const of = list => {
+    const m = new Map();
+    for (const [scope, k, v] of list) if (scope !== 'command' && !ORDINARY.test(k)) m.set(k, [...(m.get(k) || []), v]);
+    return m;
+  };
   const a = of(before); const b = of(after);
-  return [...new Set([...a.keys(), ...b.keys()])].filter(k => a.get(k) !== b.get(k));
+  return [...new Set([...a.keys(), ...b.keys()])].filter(k => JSON.stringify(a.get(k)) !== JSON.stringify(b.get(k)));
 }
+// Settings that describe the checkout itself, not how it signs and connects: a temporary clone does not take them.
+const OWN = /^(include|includeif|extensions|branch)\.|^core\.(repositoryformatversion|bare|worktree|logallrefupdates|filemode|ignorecase|precomposeunicode|symlinks)$/;
+// A git config file holding entries [key, value]; value null is a key with no "=".
+function configText(entries) {
+  const esc = t => t.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return entries.map(([k, v]) => {
+    const a = k.indexOf('.'); const b = k.lastIndexOf('.');
+    return `[${k.slice(0, a)}${a < b ? ` "${esc(k.slice(a + 1, b))}"` : ''}]\n\t${k.slice(b + 1)}${v === null ? '' : ` = "${esc(v).replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`}\n`;
+  }).join('');
+}
+// Values that may hold a secret, and so are never printed.
+const SECRET_KEY = /^(credential|http)\.|^core\.(sshcommand|askpass|gitproxy)$|^remote\..+\.proxy$/;
+const URL_KEY = /^remote\..+\.(url|pushurl)$/;
+const bare = url => url.replace(/\b([a-z][\w+.-]*:\/\/)[^/\s'"]*@/gi, '$1');
 const look = (space, id) => { const j = findJob(space, id); return { data: j.data, claimed: j.claimed, body: j.body, hash: hash(j) }; };
 const num = (space, j) => Number(j.id.slice(space.prefix.length));
 
 export class Runner {
   // say(text): progress for people. minutes: a worker's time limit.
-  constructor(space, exec, { minutes = DEFAULT_MINUTES, say = () => {} } = {}) {
-    this.space = space; this.exec = exec; this.usable = true; this.minutes = minutes; this.say = say;
+  // warn(text): what must reach stderr. Everything either prints is redacted here.
+  constructor(space, exec, { minutes = DEFAULT_MINUTES, say = () => {}, warn = () => {} } = {}) {
+    this.space = space; this.exec = exec; this.usable = true; this.minutes = minutes; this.seen = [];
+    this.say = text => say(this.scrub(text)); this.warn = text => warn(this.scrub(text));
     this.entry = space.executors[exec];
     if (space.isOwner(exec)) refuse('The runner works as an executor, never as the owner.', `Run it as the executor whose jobs it starts (SOLOS_EXECUTOR), on that executor's machine.`);
     if (!this.entry) refuse(`${exec} is not in ${space.name}'s executors.json.`, `${space.owner} adds it, with a headless launch entry.`);
@@ -80,6 +103,8 @@ export class Runner {
         if (top() !== mine) { fs.rmSync(file(mine), { force: true }); continue; } // someone got further meanwhile
         for (let n = 1; n < mine; n++) fs.rmSync(file(n), { force: true });
         this.held = file(mine);
+        // A runner killed outright leaves its temporary clone. The lock means no other runner is using this folder.
+        fs.rmSync(path.join(this.dir, 'clones'), { recursive: true, force: true });
         return;
       }
     } finally {
@@ -100,11 +125,40 @@ export class Runner {
     const f = path.join(this.dir, 'state.json');
     try { return { jobs: {}, pending: [], session: null, restore: null, pause: null, notes: [], noted: {}, ...JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch { return { jobs: {}, pending: [], session: null, restore: null, pause: null, notes: [], noted: {} }; }
   }
-  save(s) { const f = path.join(this.dir, 'state.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(s, null, 2) + '\n'); fs.renameSync(f + '.tmp', f); }
+  // Mode 600: a session's entry holds the git settings from before it, which may hold secrets.
+  save(s) {
+    const f = path.join(this.dir, 'state.json'); const tmp = f + '.tmp';
+    fs.rmSync(tmp, { force: true });
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, f);
+  }
+
+  // Text safe to print or to write into a job or a log: no secret the scan knows, no captured value that may hold one,
+  // and no user or password in a URL.
+  scrub(text) {
+    let t = String(text ?? '');
+    const s = this.state;
+    for (const [, k, v] of [...this.seen, ...(s.restore?.settings || []), ...(s.session?.settings || [])]) {
+      if (!v) continue;
+      if (URL_KEY.test(k)) { const clean = bare(v).replace(/^[^/@\s]+@(?=[^/\s]+:)/, ''); if (clean !== v) t = t.split(v).join(clean); }
+      else if (SECRET_KEY.test(k) && v.length >= 8) t = t.split(v).join('[redacted]');
+    }
+    return bare(redactSecrets(t));
+  }
 
   // One turn: record a session a dead runner left, push waiting runs lines, then start at most one worker and handle
   // how it ended. Returns { started, job, ending, reason, code, wait }.
   async step() {
+    try {
+      const r = await this.turn();
+      return r.reason ? { ...r, reason: this.scrub(r.reason) } : r;
+    } catch (e) {
+      const known = e instanceof SolosError;
+      throw new SolosError(this.scrub(e.message), { code: known ? e.code : 5, ...(known && e.fix ? { fix: this.scrub(e.fix) } : {}) });
+    }
+  }
+
+  async turn() {
     await this.recover();
     if (this.state.restore) this.restore(this.state.restore);
     const blocked = this.blocked();
@@ -169,11 +223,17 @@ export class Runner {
       if (cmd.reason) { refusals.push(cmd.reason); return null; }
       return { job, verb, kind, cmd };
     };
+    // A job whose pipeline is not finished has nothing for a worker to do yet: its job done would be refused.
+    const unfinished = job => {
+      const why = unfinishedIn(space, job.data, jobs);
+      if (why) this.noteOnce(`unplanned:${job.id}:${why}`, job.id, `The runner starts nothing on ${job.id} while it ${why}. Plan them with solos job plan ${job.id}; the runner works the steps first.`);
+      return !!why || [...plannedSteps(job.data.pipeline, jobs.filter(c => c.data.parent === job.id)).values()].some(c => OPEN_STATUSES.includes(c.data.status));
+    };
     for (const [id, st] of Object.entries(s.jobs)) {
       if (!st.resume) continue;
       const j = byId.get(id);
-      if (!j || !mine(j) || j.data.claim_session === 'handoff' || j.data.status !== 'in-progress') { delete st.resume; this.save(s); continue; } // moved on
-      const go = released(space, j, jobs) && startable(j, 'resume', st.resume);
+      if (!j || !mine(j) || j.data.claim_session === 'handoff' || j.data.status !== 'in-progress') { const now = this.state; delete now.jobs[id]?.resume; this.save(now); continue; } // moved on
+      const go = released(space, j, jobs) && !unfinished(j) && startable(j, 'resume', st.resume);
       if (go) return go;
     }
     const max = Number(this.entry.max_workers ?? 1);
@@ -186,7 +246,8 @@ export class Runner {
       if (d.status === 'open' && !readiness(d, statuses).ready) return false;
       if (s.jobs[j.id]?.skip === hash(j)) return false; // never claimed last time, and nothing has changed since
       const work = reviewOf(d) && byId.get(reviewOf(d));
-      return !(work && workedOn(work, exec)); // a review needs another worker
+      if (work && workedOn(work, exec)) return false; // a review needs another worker
+      return !unfinished(j);
     };
     const ready = jobs.filter(fits).sort((a, b) => Number(a.data.priority) - Number(b.data.priority) || num(space, a) - num(space, b));
     const room = ready.filter(j => held.filter(h => h.id !== j.id).length < max);
@@ -246,13 +307,21 @@ export class Runner {
   // Everything owed to jobs, however unusable the checkout is.
   async deliver() {
     this.stranded();
+    const s = this.state;
+    const changed = s.restore ? this.changed(s.restore) : [];
+    if (changed.length) {
+      const held = [...s.notes.map(n => `a note on ${n.id}`), ...Object.entries(s.jobs).filter(([, st]) => st.ask).map(([id]) => `a question about ${id}`), ...s.pending.map(p => `a runs line for ${p.job}`)];
+      this.warn(`The checkout of ${this.space.name} is unusable: its git settings changed (${changed.join(', ')}). Nothing is sent from it until they are put back. Held: ${held.join(', ') || 'nothing'}.`);
+      return;
+    }
     await this.postNotes();
     await this.owedAsks();
   }
 
   // Runs solos note or solos ask as this executor: in the checkout, and if that is unusable or fails, in a fresh
   // temporary clone, signed the same way. { ok, error, before, after }: the job file's hash around the command.
-  async send(command, id, text) {
+  async send(command, id, raw) {
+    const text = this.scrub(raw);
     const hashIn = space => { try { return hash(findJob(space, id)); } catch { return null; } };
     if (this.usable) {
       const before = hashIn(this.space);
@@ -279,14 +348,31 @@ export class Runner {
     }
   }
 
-  // Calls fn with a fresh temporary clone of the space as a Space, and removes the clone. Uses the remote and the
-  // signing settings the checkout had before the session, so nothing a session did to them matters.
+  // Calls fn with a fresh temporary clone of the space as a Space, and removes the clone. Only while the checkout's git
+  // settings are what they were before the session. The clone reads the user's own config as the checkout does, and gets
+  // the checkout's repo settings and URL in its config file, so that none of them is ever a process argument.
   async inClone(fn) {
-    const { url, merge, config } = this.state.restore || this.state.session || this.checkoutSettings();
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-runner-clone-'));
+    const before = this.state.restore || this.state.session;
+    if (before && this.changed(before).length) throw new Error('its git settings changed, so nothing is sent until they are put back');
+    const { branch, remote, merge, settings } = before || this.checkoutSettings();
+    if (!settings) throw new Error('git cannot read the settings of the checkout');
+    const clones = path.join(this.dir, 'clones');
+    fs.mkdirSync(clones, { recursive: true, mode: 0o700 });
+    const dir = fs.mkdtempSync(path.join(clones, 'clone-'));
     try {
-      git(os.tmpdir(), ['clone', '--quiet', ...config.flatMap(([k, v]) => ['-c', `${k}=${v}`]),
-        ...(merge ? ['--branch', merge.replace(/^refs\/heads\//, '')] : []), url, dir]);
+      git(dir, ['init', '--quiet']);
+      const entries = settings.filter(([scope, k]) => ['local', 'worktree'].includes(scope) && !OWN.test(k)).map(([, k, v]) => {
+        const relative = URL_KEY.test(k) && v && !/^[a-z][\w+.-]*:|^([\w.-]+@)?[\w.-]+:|^[/~]/i.test(v);
+        return [k, relative ? path.resolve(this.space.root, v) : v];
+      });
+      const config = path.join(dir, '.git', 'config');
+      fs.chmodSync(config, 0o600);
+      fs.appendFileSync(config, configText(entries));
+      git(dir, ['fetch', '--quiet', remote]);
+      const up = merge ? merge.replace(/^refs\/heads\//, '') : branch || git(dir, ['ls-remote', '--symref', remote, 'HEAD']).match(/refs\/heads\/(\S+)/)[1];
+      const local = branch || up;
+      fs.appendFileSync(config, configText([[`branch.${local}.remote`, remote], [`branch.${local}.merge`, `refs/heads/${up}`]]));
+      git(dir, ['checkout', '--quiet', '-B', local, `refs/remotes/${remote}/${up}`]);
       return await fn(new Space(dir));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -299,23 +385,28 @@ export class Runner {
     try { return this.usable ? look(this.space, id) : await this.inClone(space => look(space, id)); } catch { return null; }
   }
 
-  // What the checkout is before a session: its branch and what it tracks, the remote, and how it signs and connects.
+  // What the checkout is before a session: its branch and what it tracks, and every git setting in effect there.
   checkoutSettings() {
-    const root = this.space.root;
-    const get = args => git(root, args, { allowFail: true }) || null;
+    const get = args => git(this.space.root, args, { allowFail: true }) || null;
     const branch = get(['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const remote = (branch && get(['config', `branch.${branch}.remote`])) || 'origin';
-    const url = get(['remote', 'get-url', remote]);
-    return {
-      branch, remote, merge: branch && get(['config', `branch.${branch}.merge`]),
-      url: url && !/^([\w.-]+@)?[\w.-]+:|^\//.test(url) ? path.resolve(root, url) : url,
-      head: get(['rev-parse', 'HEAD']),
-      pushurl: get(['config', `remote.${remote}.pushurl`]),
-      config: (get(['config', '--local', '--includes', '--null', '--list']) || '').split('\0').filter(Boolean)
-        .map(e => { const i = e.indexOf('\n'); return [e.slice(0, i), e.slice(i + 1)]; })
-        .filter(([k]) => /^(user|gpg|commit|credential)\.|^core\.(sshcommand|hookspath)$/.test(k)),
-    };
+    return { branch, remote, merge: branch && get(['config', `branch.${branch}.merge`]), head: get(['rev-parse', 'HEAD']), settings: this.settings() };
   }
+
+  // [scope, key, value] for every setting in effect in the checkout, or null when git cannot read them.
+  settings() {
+    const parts = git(this.space.root, ['config', '--list', '--show-scope', '--includes', '--null'], { allowFail: true })?.split('\0');
+    if (!parts) return null;
+    const list = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const at = parts[i + 1].indexOf('\n');
+      list.push(at < 0 ? [parts[i], parts[i + 1], null] : [parts[i], parts[i + 1].slice(0, at), parts[i + 1].slice(at + 1)]);
+    }
+    return (this.seen = list);
+  }
+
+  // The keys that differ from before a session. Names only, never values.
+  changed(before) { return differing(before.settings, this.settings()); }
 
   // After a session: puts the checkout back, and keeps what that takes until it is done. Returns true when it is.
   restore(session) {
@@ -323,10 +414,11 @@ export class Runner {
     try { r = this.cleanUp(session); } catch (e) { r = { state: 'stuck', why: e.message.split('\n')[0], saved: [] }; }
     const s = this.state;
     if (r.saved.length) { const text = r.saved.join(' '); s.notes.push({ id: session.job, text }); this.say(text); }
-    s.restore = r.state === 'ok' ? null : { ...session, stuck: r.state === 'stuck', why: r.why };
+    s.restore = r.state === 'ok' ? null : { ...session, stuck: r.state === 'stuck', why: r.why, changed: !!r.settings };
     this.save(s);
-    if (r.state === 'stuck') this.noteOnce(`stuck:${session.job}:${session.start}`, session.job,
-      `The session left ${this.exec}'s checkout in a state the runner cannot clean up (${r.why}). The runner starts nothing there until the checkout is fixed.`);
+    if (r.state === 'stuck') this.noteOnce(`stuck:${session.job}:${session.start}`, session.job, r.settings
+      ? `The git settings of ${this.exec}'s checkout changed during the session (${r.why}). The runner sent nothing from it and held this note until they were put back.`
+      : `The session left ${this.exec}'s checkout in a state the runner cannot clean up (${r.why}). The runner starts nothing there until the checkout is fixed.`);
     return r.state === 'ok';
   }
 
@@ -335,18 +427,18 @@ export class Runner {
   // named stash or under refs/solos-runner/, and nothing is touched while the remote cannot be reached.
   // { state: 'ok' | 'offline' | 'stuck', why, saved: sentences for the job's note }.
   cleanUp(session) {
-    const root = this.space.root; const { job: id, branch, merge, remote, url } = session;
+    const root = this.space.root; const { job: id, branch, merge, remote } = session;
     const saved = [];
     const run = args => git(root, args, { allowFail: true });
     const done = (state, why) => ({ state, why, saved });
     const stuck = why => done('stuck', why);
     const status = () => run(['status', '--porcelain', '--untracked-files=all']);
     if (!branch) return stuck('it was on no branch before the session');
-    // Changed signing, hook or push settings are not the runner's to rewrite, and it must not commit or push with them.
-    const changed = changedSettings(session, this.checkoutSettings());
-    if (changed.length) return stuck(`the session changed its git settings: ${changed.join(', ')}`);
+    // Changed settings are not the runner's to rewrite, and it must not fetch, commit or push with them.
+    const changed = this.changed(session);
+    if (changed.length) return { ...stuck(`the session changed its git settings: ${changed.join(', ')}`), settings: true };
     if (run(['fetch', '--quiet', remote]) === null)
-      return run(['ls-remote', url, 'HEAD']) === null ? done('offline') : stuck('it cannot fetch, though the remote can be reached');
+      return run(['ls-remote', remote, 'HEAD']) === null ? done('offline') : stuck('it cannot fetch, though the remote can be reached');
 
     const gitDir = git(root, ['rev-parse', '--absolute-git-dir']);
     const has = f => fs.existsSync(path.join(gitDir, f));
@@ -400,8 +492,9 @@ export class Runner {
       if (run(['checkout', '--quiet', '--no-overwrite-ignore', ...(exists ? [branch] : ['-b', branch, up])]) === null) return stuck(`${branch} cannot be checked out`);
       saved.push(`The session left ${this.exec}'s checkout on ${on ? `branch ${on}` : 'no branch'}, and the runner put it back on ${branch}.`);
     }
-    run(['config', `branch.${branch}.remote`, remote]);
-    if (merge) run(['config', `branch.${branch}.merge`, merge]);
+    // Written only when they differ.
+    for (const [key, value] of [[`branch.${branch}.remote`, remote], [`branch.${branch}.merge`, merge]])
+      if (value && run(['config', '--get', key]) !== value) run(['config', key, value]);
     // Commits that were waiting to be pushed before the session, and that it took off the branch.
     if (session.head && !onRemote(session.head) && run(['merge-base', '--is-ancestor', session.head, 'HEAD']) === null)
       keep(session.head, `were waiting to be pushed and are no longer on ${branch}`);
@@ -441,7 +534,9 @@ export class Runner {
     if (!left?.stuck || (s.pause?.job === left.job && Date.parse(s.pause.until) > now())) return;
     const st = (s.jobs[left.job] ||= {});
     if (st.skip) return;
-    st.ask ||= `The runner started ${this.exec} on ${left.job} and the session left ${this.exec}'s checkout in a state the runner cannot clean up (${left.why}), so it cannot start the job again. The logs are on ${this.exec}'s machine. How should it go on?`;
+    st.ask ||= left.changed
+      ? `The runner started ${this.exec} on ${left.job} and the git settings of ${this.exec}'s checkout changed during the session (${left.why}), so it did not start the job again. The logs are on ${this.exec}'s machine. How should it go on?`
+      : `The runner started ${this.exec} on ${left.job} and the session left ${this.exec}'s checkout in a state the runner cannot clean up (${left.why}), so it cannot start the job again. The logs are on ${this.exec}'s machine. How should it go on?`;
     delete st.resume;
     this.save(s);
   }
@@ -486,7 +581,7 @@ export class Runner {
     const end = now();
     // Unique per session: a restart can begin in the same second as the session before it.
     const log = path.join(this.dir, 'logs', `${id}-${session.start.replace(/[:]/g, '')}-${crypto.randomBytes(3).toString('hex')}.log`);
-    fs.writeFileSync(log, redactSecrets(`job: ${id}\nstart: ${session.start}\nend: ${iso(end)}\nexit: ${cut ? 'runner died' : code}${timedOut ? ' (time limit)' : ''}\n\n${output}`));
+    fs.writeFileSync(log, this.scrub(`job: ${id}\nstart: ${session.start}\nend: ${iso(end)}\nexit: ${cut ? 'runner died' : code}${timedOut ? ' (time limit)' : ''}\n\n${output}`));
     const limit = !cut && !timedOut && code !== 0 && this.limitHit(output);
     const clean = this.usable = this.restore(session);
     const job = await this.peek(id) ?? look(space, id); // with no remote to clone, the checkout's copy has to do

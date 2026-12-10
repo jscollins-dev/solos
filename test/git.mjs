@@ -35,3 +35,22 @@ export function git(args, { cwd, env, encoding = 'utf8', stdio = ['ignore', 'pip
 export function gitSpawn(args, { cwd, env, encoding = 'utf8' } = {}) {
   return spawnSync('git', args, { cwd, env: withGit(env), encoding });
 }
+
+// A git that records every call as "<folder> :: <arguments>" and then runs the real one; first on PATH for what takes
+// the returned env. With FAIL_CLONE set, a fetch in a runner's temporary clone fails and prints that clone's URL and
+// credential lines, as a git error that quotes them would.
+export function gitRecorder(dir) {
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = path.join(dir, 'recorder'); const log = path.join(dir, 'git-calls.log');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+printf '%s :: %s\\n' "$PWD" "$(printf '%s' "$*" | tr '\\n' ' ')" >> '${log}'
+case "$PWD" in */clones/*) if [ -n "$FAIL_CLONE" ] && [ "$1" = fetch ]; then echo "fatal: $(grep -E 'url|helper|insteadOf' .git/config | tr '\\n' ' ')" >&2; exit 128; fi;; esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+  return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls, inClone: () => calls().filter(l => /\/clones\/clone-[^ ]* :: /.test(l)) };
+}
+
+// Gives a spawned command a global git config of the test's own, in place of the isolated one.
+export const ownGlobal = file => ({ GIT_CONFIG_GLOBAL: file });

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { runnerWorld, ok } from './helpers-runner.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
-import { gitSpawn } from './git.mjs';
+import { gitSpawn, gitRecorder } from './git.mjs';
 import { CLI, solosAsync } from './helpers.mjs';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -654,29 +654,24 @@ const UNUSABLE = {
     m => assert.notEqual(gitSpawn(['status'], { cwd: m.space }).status, 0, 'the index is still readable')],
   'a nested repository left behind': [[run('init', '-q', 'dep'), ['write', 'dep/f', 'x']],
     m => assert.match(m.git('status', '--porcelain'), /^\?\? dep\/$/m)],
-  'a remote that is not there': [[run('remote', 'set-url', 'origin', '/nonexistent/repo.git')],
-    m => assert.equal(m.git('remote', 'get-url', 'origin'), '/nonexistent/repo.git')],
-  'a push address that is not there': [[run('remote', 'set-url', '--push', 'origin', '/nonexistent/repo.git')],
-    m => assert.equal(m.git('remote', 'get-url', '--push', 'origin'), '/nonexistent/repo.git')],
-  'a signing key that is not there': [[run('config', 'user.signingkey', '/nonexistent')],
-    m => assert.equal(m.git('config', 'user.signingkey'), '/nonexistent')],
 };
 for (const [what, [steps, stillBroken]] of Object.entries(UNUSABLE)) {
   test(`backstop: ${what}: the question reaches the job through a temporary clone`, { timeout: 600000 }, () => {
     const t = runnerWorld();
     const id = t.newJob('Unusable'); t.release(id);
-    const TMPDIR = path.join(t.w.root, 'tmp'); fs.mkdirSync(TMPDIR);
-    const r = t.runner('break', [], { MESS: JSON.stringify(steps), TMPDIR });
+    const git = gitRecorder(t.w.root);
+    const r = t.runner('break', [], { MESS: JSON.stringify(steps), ...git.env });
     assert.equal(r.code, 0, r.stdout + r.stderr); assert.equal(r.json.ending, 'crashed');
     stillBroken(t.alpha);
     const text = body(t, id);
     assert.match(text, /\(note\): The session left alpha@box's checkout in a state the runner cannot clean up/);
     assert.match(text, /\(question\): The runner started alpha@box/);
     assert.equal(t.show(t.owner, id).status, 'waiting');
-    nothing(t, t.runner('work', [], { TMPDIR }), /cannot clean up/, 'next turn');
+    nothing(t, t.runner('work', [], git.env), /cannot clean up/, 'next turn');
     assert.equal(body(t, id), text, 'one note, one question');
     assert.equal(t.starts().length, 1);
-    assert.deepEqual(fs.readdirSync(TMPDIR).filter(f => f.startsWith('solos-')), [], 'clones are removed');
+    assert.ok(git.inClone().some(l => / :: push /.test(l)), 'it went through a clone');
+    assert.deepEqual(fs.readdirSync(path.join(path.dirname(t.stateFile), 'clones')), [], 'clones are removed');
     const c = t.check(t.owner);
     assert.equal(c.json.ok, true, JSON.stringify(c.json.problems));
     t.w.cleanup();
