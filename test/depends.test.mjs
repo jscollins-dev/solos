@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { edit } from './helpers-c.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
@@ -159,7 +160,7 @@ test('check reports dependencies on missing jobs, on the job itself, and cycles'
   edit(o, file(j2), t => t.replace('depends_on: none', `depends_on: ${j2}, T42, bakery`));
   const r = o.run(['check']);
   assert.equal(r.code, 1);
-  const text = r.json.problems.map(p => `${p.path}: ${p.problem}`).join('\n');
+  const text = checkResult(r).problems.map(p => `${p.path}: ${p.problem}`).join('\n');
   assert.match(text, /T2-copy\.md: depends on itself/);
   assert.match(text, /T2-copy\.md: depends on T42, which does not exist/);
   assert.match(text, /T2-copy\.md: depends_on "bakery" is not a job id in test/);

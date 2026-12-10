@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { edit } from './helpers-c.mjs';
 import { parsePipeline } from '../cli/lib/pipeline.mjs';
 
@@ -76,7 +77,7 @@ test('check reports problems in every pipeline file in the space', () => {
   edit(o, 'areas/finance/pipelines/empty/notes.md', () => 'x');
   const r = o.run(['check']);
   assert.equal(r.code, 1);
-  assert.deepEqual(r.json.problems.map(p => `${p.path}: ${p.problem}`), [
+  assert.deepEqual(checkResult(r).problems.map(p => `${p.path}: ${p.problem}`), [
     'areas/finance/pipelines/empty: a pipeline folder needs a README.md with its steps',
     'areas/marketing/pipelines/launch/README.md:8: step preview is after "check", which is not a step in this file',
   ]);

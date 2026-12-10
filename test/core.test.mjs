@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { world, CLI } from './helpers.mjs';
 import { git as runGit } from './git.mjs';
+import { checkResult } from './check-result.mjs';
 
 test('job new allocates ids, writes the template and pushes', () => {
   const w = world(); const a = w.machine('alpha@m1');
@@ -139,13 +140,16 @@ test('a failing check or doctor still exits 1 when the reader closes the pipe ea
   const r1 = a.run(['job', 'new', '--area', 'development', 'One']);
   const file = path.join(a.space, r1.json.path);
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('status: open', 'status: finished'));
-  assert.equal(a.run(['check']).code, 1);
+  const found = a.run(['check']);
+  assert.equal(found.code, 1);
+  assert.ok(checkResult(found).problems.some(p => p.path === r1.json.path && p.problem.startsWith('status "finished" is not one of')), found.stdout);
   const doctorEnv = { ...a.env, SOLOS_CONFIG: path.join(w.root, 'no-such-config') };
+  // stdout is gone, so stderr tells the two kinds of exit 1 apart: a result leaves it empty, a refusal writes there.
   for (let i = 0; i < 3; i++) {
     let r = await closedEarly(['check'], { cwd: a.space, env: a.env });
-    assert.equal(r.code, 1, r.err); assert.doesNotMatch(r.err, /EPIPE/);
+    assert.equal(r.code, 1, r.err); assert.equal(r.err, '');
     r = await closedEarly(['doctor'], { cwd: w.root, env: doctorEnv });
-    assert.equal(r.code, 1, r.err); assert.doesNotMatch(r.err, /EPIPE/);
+    assert.equal(r.code, 1, r.err); assert.equal(r.err, '');
   }
   w.cleanup();
 });

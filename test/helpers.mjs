@@ -3,9 +3,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { git as runGit } from './git.mjs';
+import { checkRan } from './check-result.mjs';
 
 export const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'solos.mjs');
 const author = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -57,22 +58,21 @@ export function world({ areas = ['development', 'marketing', 'finance'], executo
   return { root, spaceRemote, configRemote, machine, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-// Runs the CLI with --json and returns { code, json, stdout, stderr }.
+// Runs the CLI with --json and returns { code, json, stdout, stderr }, plus signal and error when the process
+// was killed or never started. A `check` that did not run to an answer throws (check-result.mjs).
 export function solos(args, { cwd, env }) {
   const a = args.includes('--json') ? args : [...args, '--json'];
-  try {
-    const stdout = execFileSync(process.execPath, [CLI, ...a], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, killSignal: 'SIGKILL' });
-    return { code: 0, stdout, json: safe(stdout) };
-  } catch (e) {
-    return { code: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || ''), json: safe(String(e.stdout || '')) };
-  }
+  const p = spawnSync(process.execPath, [CLI, ...a], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, killSignal: 'SIGKILL' });
+  const stdout = p.stdout || '';
+  return answered(args, { code: p.status, signal: p.signal, error: p.error?.message, stdout, stderr: p.stderr || '', json: safe(stdout) });
 }
 export function solosAsync(args, { cwd, env }) {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, [CLI, ...args, '--json'], { cwd, env });
     let stdout = ''; let stderr = '';
     p.stdout.on('data', d => stdout += d); p.stderr.on('data', d => stderr += d);
-    p.on('close', code => resolve({ code, stdout, stderr, json: safe(stdout) }));
+    p.on('close', (code, signal) => { try { resolve(answered(args, { code, signal, stdout, stderr, json: safe(stdout) })); } catch (e) { reject(e); } });
   });
 }
+const answered = (args, r) => (args[0] === 'check' ? checkRan(r) : r);
 const safe = s => { try { return JSON.parse(s.trim().split('\n').pop()); } catch { return null; } };

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { checkpoint } from './helpers-b.mjs';
 import { gateFailures } from '../cli/lib/proof.mjs';
 
@@ -314,7 +315,7 @@ test('solos check reports a step check that is empty or a list, and takes a quot
   const bad = planWorld('  - { id: a, title: A, check: }\n  - { id: b, title: B, check: [npm, test] }\n  - { id: c, title: C, check: "[ -f x ]" }\n  - { id: d, title: D, check: \'echo "hi"\' }');
   const res = bad.o.run(['check']);
   assert.equal(res.code, 1);
-  const problems = res.json.problems.map(p => p.problem);
+  const problems = checkResult(res).problems.map(p => p.problem);
   assert.equal(problems.length, 2, JSON.stringify(problems));
   assert.ok(problems.some(p => /step a has a check with no command/.test(p)));
   assert.ok(problems.some(p => /check is not a single-line string/.test(p)));

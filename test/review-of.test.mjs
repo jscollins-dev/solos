@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { edit } from './helpers-c.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
@@ -110,12 +111,12 @@ test('check reports reviews of missing jobs, of themselves, and cycles through a
   edit(o, file(third), t => t.replace('review_of: none', `review_of: ${third}`).replace('\npriority', '\ngate: later\npriority'));
   const r = o.run(['check']);
   assert.equal(r.code, 1);
-  const text = r.json.problems.map(p => `${p.path}: ${p.problem}`).join('\n');
+  const text = checkResult(r).problems.map(p => `${p.path}: ${p.problem}`).join('\n');
   assert.match(text, new RegExp(`dependency cycle: (${work} -> ${rev} -> ${work}|${rev} -> ${work} -> ${rev})`));
   assert.match(text, /T3-third\.md: is a review of itself/);
   assert.match(text, /T3-third\.md: gate "later" is not none, owner or ship/);
   edit(o, file(third), t => t.replace(`review_of: ${third}`, 'review_of: T42'));
-  assert.match(o.run(['check']).json.problems.map(p => p.problem).join('\n'), /is a review of T42, which does not exist/);
+  assert.match(checkResult(o.run(['check'])).problems.map(p => p.problem).join('\n'), /is a review of T42, which does not exist/);
   w.cleanup();
 });
 
