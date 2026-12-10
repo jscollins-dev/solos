@@ -29,6 +29,10 @@
 //      changes or clears it; a returned line only from a job in review; and a non-owner never makes its own signer the
 //      one its job waits on, or its reviewer. An answer by a job's holder is refused. Each added gate line names its
 //      signer, and says `relayed from` only in a relayed answer (rule 7), since the count trusts both (docs/spec.md).
+//  10. runs files (.solos/runs/) change only by Event: ran, which appends lines at the end of the file for the UTC month
+//      of its author date and changes nothing else; each line has exactly the runs fields, names the signer (a listed
+//      executor) and the commit's Job:. No hand commit, other event or merge by a non-owner changes, moves or deletes one.
+//      Once a job exists, only the owner sets or clears its `run` (the release to the runner, solos job go).
 // A non-owner merge is judged separately: solos never makes one, so it may not say Via: solos; the job files,
 // .solos/next-id and owner files in it must be what its parents give without an edit (mergeProblems); and no two of its
 // parents may each have changed, since they split, anything the rules read (splitSides), because the commits it brings
@@ -46,7 +50,8 @@ import { waitsOnPerson, historyLines, answeredSinceQuestion } from './route.mjs'
 import { GATE_LINE, HISTORY_LINE, RELAYED, GATE_ROUNDS, gateFailures } from './proof.mjs';
 import { readiness, depIds, depValue, reviewOf, workedOn } from './deps.mjs';
 import { parsePipeline, pipelineRel, isPipelineName, unfinishedPipeline, plannedSteps } from './pipeline.mjs';
-import { OPEN_STATUSES } from './jobs.mjs';
+import { OPEN_STATUSES, RUN } from './jobs.mjs';
+import { isRunsPath, runsFile, checkLine, FIELDS } from './runs.mjs';
 import { ALLOWLIST, ANY, SIGNER, OWNER_NAME, SUPERVISOR, REVIEWER, WORKER, CHEAP, ABSENT, PARENT, JOB, FIRST, Unplanned, isPlanned, lineAllowed, describeSpec } from './allowlist.mjs';
 
 const OWNER_FILES = ['allowed_signers', 'executors.json', 'space.json'];
@@ -56,13 +61,79 @@ const isOwnerFile = f => OWNER_FILES.includes(f) || PIPELINE.test(f);
 const ANSWER_FIELDS = ['status', 'waiting_on', 'next', 'updated'];
 const ON_ADD = ['may-claim-new', 'gate-reviewed', 'as-planned']; // conditions on a job being added
 
-export function checkCommits(space, range) {
+// Who made a good signature on `sha` under the allowed_signers text `signers`, as { status, principal }.
+function signature(root, sha, signers, file) {
+  fs.writeFileSync(file, signers);
+  const [status = 'N', principal = ''] = git(root, ['-c', `gpg.ssh.allowedSignersFile=${file}`,
+    'log', '-1', '--format=%G?%n%GS', sha], { allowFail: true })?.split('\n') ?? [];
+  return { status, principal };
+}
+
+// The keys and the owner's name that can be believed at `rev`: allowed_signers and space.json's owner as first set, then
+// changed only by commits the owner signed (rule 4). A non-owner cannot add a key, or rename the owner, for itself.
+// The first version of allowed_signers that lists the owner is taken as it is. null before there is one.
+function trustAt(space, root, rev, file) {
+  const read = sha => ({
+    signers: git(root, ['show', `${sha}:allowed_signers`], { allowFail: true }) || '',
+    owner: (() => { try { return JSON.parse(git(root, ['show', `${sha}:space.json`], { allowFail: true }) || '{}').owner; } catch { return undefined; } })(),
+  });
+  const isOwner = (who, owner) => !!owner && (who === owner || who.split('@')[0] === owner);
+  let trust = null;
+  const shas = git(root, ['log', '--reverse', '--topo-order', '--full-history', '--format=%H', rev, '--', 'allowed_signers', 'space.json']).split('\n').filter(Boolean);
+  for (const sha of shas) {
+    if (!trust) {
+      const first = read(sha);
+      if (first.signers.split('\n').some(l => l.split(/\s+/)[0].split(',').some(p => isOwner(p, first.owner)))) trust = first;
+      continue;
+    }
+    const s = signature(root, sha, trust.signers, file);
+    if (s.status === 'G' && isOwner(s.principal, trust.owner)) trust = read(sha);
+  }
+  return trust;
+}
+
+// The newest commit that released job `id`: it has `run` and none of its parents did.
+function releaseCommit(space, root, id) {
+  const run = rev => tree(space, root, rev).job(id)?.data.run;
+  const shas = git(root, ['log', '--topo-order', '--full-history', '--format=%H %P', 'HEAD', '--', `:(glob)**/${id}.md`, `:(glob)**/${id}-*.md`]).split('\n').filter(Boolean);
+  for (const line of shas) {
+    const [sha, ...parents] = line.split(' ');
+    if (run(sha) === RUN && !parents.some(p => run(p) === RUN)) return sha;
+  }
+  return null;
+}
+
+// What the runner trusts (docs/spec.md, "The runner"): the release of job `id` stands only if the owner signed the
+// commit that set it and every commit from that one to HEAD passes checkCommits. null when it does, else
+// { release, commit, problem }, commit being the one that fails (null when no commit made the release).
+export function unverifiedRelease(space, id) {
+  const root = space.root;
+  const release = releaseCommit(space, root, id);
+  if (!release) return { release: null, commit: null, problem: `no commit releases ${id}` };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-trust-'));
+  try {
+    const file = path.join(tmp, 'signers');
+    const trust = git(root, ['rev-parse', '--verify', '--quiet', `${release}^`], { allowFail: true }) && trustAt(space, root, `${release}^`, file);
+    const refused = problem => ({ release, commit: release.slice(0, 8), problem });
+    if (!trust) return refused('no allowed_signers naming the owner comes before it');
+    const as = Object.create(space, { json: { value: { ...space.json, owner: trust.owner } } });
+    const s = signature(root, release, trust.signers, file);
+    if (s.status !== 'G' || !as.isOwner(s.principal)) return refused(`sets run: ${RUN} on ${id} and is not signed by ${trust.owner}`);
+    const [bad] = checkCommits(as, `${release}^..HEAD`, { signers: trust.signers }).problems;
+    return bad ? { release, commit: bad.commit, problem: bad.problem } : null;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// signers: the allowed_signers to start from, instead of the file as it was before the range.
+export function checkCommits(space, range, { signers: from = null } = {}) {
   const root = space.root;
   const shas = git(root, ['rev-list', '--reverse', range]).split('\n').filter(Boolean);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'solos-signers-'));
   const problems = [];
   const first = shas[0] && git(root, ['rev-parse', '--verify', '--quiet', `${shas[0]}^`], { allowFail: true });
-  let trusted = (first && git(root, ['show', `${first}:allowed_signers`], { allowFail: true })) || '';
+  let trusted = from ?? ((first && git(root, ['show', `${first}:allowed_signers`], { allowFail: true })) || '');
   const show = spec => git(root, ['show', spec], { allowFail: true });
   const front = spec => { const t = show(spec); return t === null ? null : parse(t).data; };
   const holderOf = data => (data?.claimed_by && data.claimed_by !== 'none' ? data.claimed_by : null);
@@ -75,10 +146,7 @@ export function checkCommits(space, range) {
       const parents = git(root, ['log', '-1', '--format=%P', sha]).split(' ').filter(Boolean);
       const parent = parents[0] || null;
       const signers = path.join(tmp, `${short}.signers`);
-      fs.writeFileSync(signers, trusted);
-
-      const [status = 'N', principal = ''] = git(root, ['-c', `gpg.ssh.allowedSignersFile=${signers}`,
-        'log', '-1', '--format=%G?%n%GS', sha], { allowFail: true })?.split('\n') ?? [];
+      const { status, principal } = signature(root, sha, trusted, signers);
       if (status !== 'G') {
         add(status === 'N' ? 'is not signed' : `has no good signature from a key in allowed_signers (status ${status}${principal ? `, signer ${principal}` : ''})`);
         continue;
@@ -139,8 +207,33 @@ export function checkCommits(space, range) {
         if (j >= 0) { changes[i] = { st: 'R', from: d.from, to: changes[j].to }; changes.splice(j, 1); if (j < i) i--; }
       }
 
+      // Rule 10: runs files. Only Event: ran appends to one, at its end, in the file for its UTC month (cli/lib/runs.mjs).
+      const runsChange = c => {
+        const where = c.st === 'R' || c.st === 'C' ? `${c.from} to ${c.to}` : c.to;
+        if (!viaSolos) return add(`changes ${where} by hand; only solos runner appends to runs files (Event: ran)`);
+        if (!listed?.runs) return add(`changes ${where} with Event: ${t.event || 'none'}; only Event: ran appends to runs files`);
+        if (c.st !== 'A' && c.st !== 'M') return add(`${{ D: 'deletes', R: 'moves', C: 'copies' }[c.st] || 'changes'} runs file ${where}; only ${space.owner} may`);
+        const date = new Date(git(root, ['log', '-1', '--format=%aI', sha]));
+        if (c.to !== runsFile(date)) return add(`adds to ${c.to}, but a commit dated ${date.toISOString()} appends to ${runsFile(date)} (its UTC month)`);
+        if (!was_?.executors[principal]) return add(`adds a runs line to ${c.to}, but ${principal} is not in executors.json`);
+        if (!was_?.job(t.job)) return add(`adds a runs line to ${c.to} for ${t.job || 'no job'}, which is not a job in ${space.name}`);
+        const was = c.st === 'A' ? [] : (show(`${parent}:${c.to}`) || '').split('\n');
+        const now = (show(`${sha}:${c.to}`) || '').split('\n');
+        if (was.some((l, i) => now[i] !== l)) return add(`changes or removes earlier lines of ${c.to}; runs lines are only appended`);
+        const added = now.slice(was.length);
+        if (!added.length) return add(`adds no line to ${c.to}`);
+        added.forEach((l, i) => {
+          let v = null; try { v = JSON.parse(l); } catch {}
+          // The parser keeps only the last of a repeated key, so the text itself must be what the fields give back.
+          const why = checkLine(v, { job: t.job, executor: principal })
+            || (JSON.stringify(Object.fromEntries(FIELDS.map(k => [k, v[k]]))) !== l ? 'is not written as the runner writes it (a repeated key, extra text or another field order); a runs line holds only its fields, in order' : null);
+          if (why) add(`adds line ${was.length + i + 1} of ${c.to}, which ${why}`);
+        });
+      };
+
       // The people rules (3 to 9), for one change. The allowlist (below) then judges what the change is, once these find nothing.
       const judge = c => {
+        if (isRunsPath(c.from) || isRunsPath(c.to)) return runsChange(c);
         const isJob = isJobPath(space, c.from) || isJobPath(space, c.to);
         if (!isJob && c.to !== NEXT_ID) { if (viaSolos) add(`says Via: solos but changes ${c.to}, which solos never commits`); return; }
         if (c.to === NEXT_ID) { if (!viaSolos) add(`changes ${NEXT_ID} by hand; \`solos job new\` allocates ids`); return; }
@@ -184,6 +277,9 @@ export function checkCommits(space, range) {
           add(`changes the parent of ${c.to}, which only ${space.owner} may do once a job is created`);
         if (before && after && before.check && before.check !== 'none' && (after.check ?? 'none') !== before.check)
           add(`changes or clears the check of ${c.to}, which only ${space.owner} may do once it is set`);
+        // The release to the runner is the owner's (solos job go): nobody else sets or clears `run`.
+        if (before && after && (after.run ?? 'none') !== (before.run ?? 'none'))
+          add(`changes run of ${c.to} to ${after.run ?? 'nothing'}; only ${space.owner} releases a job to the runner (solos job go)`);
         // Rule 9, the holder's doors: a holder never makes itself the one its job waits on, nor its reviewer, so it never
         // answers or returns its own job. The count does not rely on these: it restarts only for the supervisor or the owner.
         if (after && after.waiting_on === principal && before?.waiting_on !== principal)
@@ -369,6 +465,7 @@ export function checkCommits(space, range) {
         }
       };
       const checkListed = c => {
+        if (isRunsPath(c.from) || isRunsPath(c.to)) return; // judged by runsChange
         if (c.to === NEXT_ID) return listed.nextId ? undefined : add(`changes ${NEXT_ID}, which ${ev} may not`);
         if (c.st === 'D') return add(`deletes job file ${c.from}; solos never deletes jobs`);
         if (c.st === 'C') return add(`copies job file ${c.from} to ${c.to}; solos never does`);
@@ -445,6 +542,11 @@ export function checkCommits(space, range) {
         else preconditions({ before: job.data, id: t.job }, t.job);
       }
       if (listed) checkNewIds();
+      if (listed?.runs) { // a runs line, and nothing else: not even a job's body
+        const other = changes.filter(c => !isRunsPath(c.from) && !isRunsPath(c.to)).map(c => c.to);
+        if (other.length) add(`says Event: ${t.event} but also changes ${other.join(', ')}; it changes only its runs file`);
+        if (!changes.some(c => isRunsPath(c.to))) add(`says Event: ${t.event} but adds no runs line`);
+      }
       if (refusedEvent && problems.length === start) add(refusedEvent);
     }
   } finally {
@@ -497,7 +599,7 @@ function traced(root, rev, file, data, who) {
 
 const mergeBases = (root, parents) => (git(root, ['merge-base', '--all', ...(parents.length > 2 ? ['--octopus'] : []), ...parents], { allowFail: true }) || '').split('\n').filter(Boolean);
 // What only the owner or solos writes: the owner's files, job files and the id counter.
-const guarded = (space, f) => f === NEXT_ID || isOwnerFile(f) || isJobPath(space, f);
+const guarded = (space, f) => f === NEXT_ID || isOwnerFile(f) || isJobPath(space, f) || isRunsPath(f);
 
 // The guarded files that a merge holds otherwise than its parents give them: a file only one side changed since the
 // merge base takes that side's version, one nobody changed keeps the base's. Two different changes to one file need an

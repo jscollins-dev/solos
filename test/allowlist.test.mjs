@@ -46,9 +46,9 @@ const sync = (...ms) => ms.forEach(m => m.git('pull', '-q', '--rebase'));
 test('the allowlist has one entry for every event solos writes, and none for an event that does not exist', () => {
   assert.deepEqual(Object.keys(ALLOWLIST).sort(), [...EVENTS].sort());
   const known = new Set(['id', 'title', 'status', 'area', 'pipeline', 'project', 'client', 'parent', 'depends_on', 'review_of', 'priority', 'review', 'model',
-    'updated', 'next', 'check', 'waiting_on', 'claimed_by', 'claimed_at', 'claim_session', 'step', 'gate']);
+    'updated', 'next', 'check', 'waiting_on', 'claimed_by', 'claimed_at', 'claim_session', 'step', 'gate', 'run']);
   for (const [event, e] of Object.entries(ALLOWLIST)) {
-    const shape = Object.keys(e).filter(k => !['owner', 'by', 'from', 'when', 'needs', 'add', 'move', 'nextId', 'fields', 'lines'].includes(k));
+    const shape = Object.keys(e).filter(k => !['owner', 'by', 'from', 'when', 'needs', 'add', 'move', 'nextId', 'fields', 'lines', 'runs'].includes(k));
     assert.deepEqual(shape, [], `${event} has keys the checker does not read`);
     if (e.owner) { assert.deepEqual(Object.keys(e), ['owner'], `${event} is owner only and lists nothing else`); continue; }
     for (const k of [...Object.keys(e.fields || {}), ...Object.keys(e.add || {})]) assert.ok(known.has(k), `${event} names ${k}, which is not a job field`);
@@ -128,6 +128,14 @@ test('every job-changing command, run as a non-owner where it allows one, makes 
   run(owner, 'job', 'work', o, '--by', 'alpha@m1', '--no-rex');
   sync(alpha); run(alpha, 'start', o);
 
+  // The owner releases a job to the runner, stops it and releases it again; alpha's runner starts an agent that never
+  // takes the job, so it leaves a note and pushes a runs line.
+  const rel = run(owner, 'job', 'new', '--area', 'development', 'For the runner').id;
+  run(owner, 'job', 'go', rel); run(owner, 'job', 'go', rel, '--stop'); run(owner, 'job', 'go', rel);
+  edit(owner, 'executors.json', s => { const j = JSON.parse(s); Object.assign(j.executors['alpha@m1'], { headless: [process.execPath, '-e', 'process.exit(0)'], max_workers: 9 }); return JSON.stringify(j, null, 2) + '\n'; });
+  commit(owner, 'Give alpha a headless entry'); owner.git('push', '-q');
+  sync(alpha); assert.equal(run(alpha, 'runner', '--once').ending, 'unclaimed');
+
   // job plan: the parent's holder adds the children and moves next-id in one commit.
   const site = run(owner, 'job', 'new', '--area', 'development', '--pipeline', 'site', 'Make the site').id;
   sync(alpha); run(alpha, 'start', site);
@@ -164,8 +172,8 @@ test('every job-changing command, run as a non-owner where it allows one, makes 
   assert.deepEqual(r1.json.problems, []);
   assert.ok(r1.json.checked >= listing.length - 1);
   // The commands covered, for the record.
-  assert.deepEqual([...ran].sort(), ['checkpoint', 'end', 'handoff', 'job answer', 'job approve', 'job drop', 'job edit', 'job done', 'job new', 'job plan', 'job reopen',
-    'job return', 'job take', 'job work', 'next', 'note', 'resume', 'ask', 'start'].sort());
+  assert.deepEqual([...ran].sort(), ['checkpoint', 'end', 'handoff', 'job answer', 'job approve', 'job drop', 'job edit', 'job done', 'job go', 'job new', 'job plan', 'job reopen',
+    'job return', 'job take', 'job work', 'next', 'note', 'resume', 'ask', 'start', 'runner'].sort());
   w.cleanup();
 });
 
@@ -567,7 +575,8 @@ test('every precondition in the list refuses the wrong status, the wrong signer 
   const withBy = Object.keys(ALLOWLIST).filter(k => ALLOWLIST[k].by);
   assert.equal(covered.filter(x => x.endsWith('by a bystander')).length, withBy.length);
   assert.ok(withBy.length >= 13, 'the table lost its preconditions');
-  assert.deepEqual(Object.keys(ALLOWLIST).filter(k => !ALLOWLIST[k].owner && !ALLOWLIST[k].by), ['created', 'note'], 'only a new job and a note are anyone\'s');
+  // ran changes no job: who may append a runs line is judged on the line (a listed executor naming itself, rule 10).
+  assert.deepEqual(Object.keys(ALLOWLIST).filter(k => !ALLOWLIST[k].owner && !ALLOWLIST[k].by), ['created', 'note', 'ran'], 'only a new job, a note and a runs line are anyone\'s');
   w.cleanup();
 });
 

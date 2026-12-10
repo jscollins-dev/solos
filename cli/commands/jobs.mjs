@@ -1,5 +1,5 @@
 // solos jobs [<space>[/<area>]] [filters]: list jobs, by space, then priority, then id.
-import { listJobs, OPEN_STATUSES } from '../lib/jobs.mjs';
+import { listJobs, released, OPEN_STATUSES } from '../lib/jobs.mjs';
 import { listScope } from '../lib/config.mjs';
 import { refresh } from '../lib/session.mjs';
 import { Space } from '../lib/space.mjs';
@@ -20,7 +20,7 @@ export async function run(ctx) {
     if (!f.local) refresh(space); // best effort: show the latest state; --local reads the checkout as is
     space = new Space(space.root); // re-read: the pull may have changed space.json (a new job prefix)
     const num = j => Number(j.id.slice(space.prefix.length));
-    let jobs = listJobs(space);
+    let jobs = listJobs(space); const all = jobs;
     const statuses = statusMap(jobs);
     const ready = new Map(jobs.map(j => [j.id, readiness(j.data, statuses)]));
     // Ready: open, with every dependency done (and for a review, the work there), so it can be started now.
@@ -37,8 +37,9 @@ export async function run(ctx) {
       const r = ready.get(j.id);
       const mark = ['done', 'dropped'].includes(d.status) || r.ready ? '' : r.stuck ? `   [stuck: ${r.waiting.filter(x => x.status === 'dropped' || x.status === 'missing').map(x => `${x.id} ${x.status}`).join(', ')}]` : `   [not ready: waits on ${r.waiting.map(x => x.id).join(', ')}]`;
       const of = d.review_of && d.review_of !== 'none' ? `   [review of ${d.review_of}]` : '';
-      rows.push({ space: space.name, ...d, path: j.rel, ready: r.ready, stuck: r.stuck, waits_on_jobs: r.waiting });
-      out.line(`${many ? '  ' : ''}${d.id.padEnd(7)} ${d.status.padEnd(11)} p${d.priority}  ${d.area.padEnd(14)} ${(j.claimed ? d.claimed_by : '-').padEnd(18)} ${d.title}${of}${mark}`);
+      const run = released(space, j, all);
+      rows.push({ space: space.name, ...d, path: j.rel, ready: r.ready, stuck: r.stuck, waits_on_jobs: r.waiting, released: run });
+      out.line(`${many ? '  ' : ''}${d.id.padEnd(7)} ${d.status.padEnd(11)} p${d.priority}  ${d.area.padEnd(14)} ${(j.claimed ? d.claimed_by : '-').padEnd(18)} ${d.title}${of}${run ? '   [runner]' : ''}${mark}`);
     }
   }
   out.set('jobs', rows);

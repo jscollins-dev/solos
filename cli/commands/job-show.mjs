@@ -1,6 +1,6 @@
 // solos job show <id>: print the job file.
 import fs from 'node:fs';
-import { findJob, listJobs } from '../lib/jobs.mjs';
+import { findJob, listJobs, released } from '../lib/jobs.mjs';
 import { readiness, statusMap, depList, notReadyText, stuckFix } from '../lib/deps.mjs';
 import { refresh } from '../lib/session.mjs';
 
@@ -13,7 +13,10 @@ export async function run(ctx) {
   const r = readiness(job.data, statusMap(listJobs(space)));
   const finished = ['done', 'dropped'].includes(job.data.status);
   out.set('job', job.data).set('path', job.rel).set('body', job.body).set('depends_on', r.deps).set('review_of', r.reviewed && { id: r.reviewed.id, status: r.reviewed.status }).set('ready', r.ready).set('stuck', r.stuck);
+  const run = released(space, job);
+  out.set('released', run);
   out.line(`File: ${job.rel}`);
+  if (run) out.line(job.data.run ? 'Released to the runner (solos job go).' : `Released to the runner with its parent ${job.data.parent}.`);
   if (r.deps.length) out.line(`Depends on: ${depList(r.deps)}`);
   if (r.reviewed) out.line(`Review of: ${r.reviewed.id} (${r.reviewed.status})`);
   if (!finished && !r.ready) out.line(notReadyText(job.id, r) + (r.stuck ? ` ${stuckFix(space, job.id, r)}` : ''));

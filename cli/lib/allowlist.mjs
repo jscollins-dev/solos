@@ -24,6 +24,8 @@
 //   nextId   the event may change .solos/next-id: by the number of jobs it adds.
 //   fields   the frontmatter keys of an existing job the event may change, each with what it may change to (a spec,
 //            below). Any other key, `id` included, stays as it was.
+//   runs     the event appends lines to the space's runs file (.solos/runs/, cli/lib/runs.mjs) and changes nothing else;
+//            signers.mjs checks the lines. Only ran has it; every other event leaves runs files alone.
 //   lines    the kinds of history line (`- <time> <who> (<kind>): <text>`) the event may add to the job, each in the
 //            signer's name. null is a checkpoint line, which has no kind; a kind ending in * matches by its start.
 // A spec is ANY, one of the named specs below, a list of values and named specs, or { <new value>: [<values before>] }.
@@ -66,9 +68,9 @@ const DONE_NEEDS = ['checkpoint', 'no-open-children', 'steps-planned', 'not-awai
 export const ALLOWLIST = {
   created: { nextId: true, fields: {}, lines: [], needs: ['may-claim-new'], add: {
     status: ['open', 'in-progress'], waiting_on: NONE, claimed_by: ['none', SIGNER], review: ['none', OWNER_NAME], priority: PRIORITY,
-    model: CHEAP, parent: PARENT, step: ABSENT, gate: ABSENT } },
+    model: CHEAP, parent: PARENT, step: ABSENT, gate: ABSENT, run: ABSENT } },
   planned: { by: ['holder'], from: LIVE, when: { pipeline: 'set' }, nextId: true, fields: { updated: ANY }, lines: ['planned'], needs: ['gate-reviewed', 'as-planned'], add: {
-    status: ['open'], waiting_on: NONE, ...RELEASED, review: ['none', OWNER_NAME], model: CHEAP, parent: JOB } },
+    status: ['open'], waiting_on: NONE, ...RELEASED, review: ['none', OWNER_NAME], model: CHEAP, parent: JOB, run: ABSENT } },
   claimed: { by: ['claimer'], from: LIVE, needs: ['may-claim', 'other-worker', 'ready'], lines: [],
     fields: { status: { 'in-progress': ['open'] }, claimed_by: SIGNER, claimed_at: ANY, claim_session: ANY, updated: ANY } },
   checkpoint: { by: ['worker'], fields: { next: ANY, updated: ANY }, lines: [null] },
@@ -94,8 +96,11 @@ export const ALLOWLIST = {
   'gate-failed': { by: ['holder'], from: FINISHABLE, when: { check: 'set' }, needs: [...DONE_NEEDS, 'one-gate-line', 'rounds-left'], fields: { updated: ANY }, lines: ['gate'] },
   escalated: { by: ['holder'], from: ['in-progress', 'waiting', 'blocked'], when: { check: 'set' }, needs: [...DONE_NEEDS, 'one-gate-line', 'rounds-spent'], lines: ['gate'],
     fields: { status: ['waiting'], waiting_on: SUPERVISOR, next: ANY, ...RESERVED, updated: ANY } },
-  // Owner only: the commands refuse anyone else. space, spaces, frozen and unfrozen never touch a job file.
-  reserved: OWNER, taken: OWNER, reopened: OWNER, prefix: OWNER, space: OWNER, spaces: OWNER, frozen: OWNER, unfrozen: OWNER,
+  // A runs line from the runner, for a session of the job its Job: names (the checks are in signers.mjs, `runsProblems`).
+  ran: { runs: true, fields: {}, lines: [] },
+  // Owner only: the commands refuse anyone else. space, spaces, frozen and unfrozen never touch a job file. go sets or
+  // clears `run`, the release to the runner, which no other event changes.
+  go: OWNER, reserved: OWNER, taken: OWNER, reopened: OWNER, prefix: OWNER, space: OWNER, spaces: OWNER, frozen: OWNER, unfrozen: OWNER,
 };
 
 // Whether a history line of `kind` (null for none) is one the entry lists.

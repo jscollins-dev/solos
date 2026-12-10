@@ -27,7 +27,8 @@
     "waiting_on": { "type": "string" },
     "claimed_by": { "type": "string" },
     "claimed_at": { "type": "string" },
-    "claim_session": { "type": "string" }
+    "claim_session": { "type": "string" },
+    "run": { "const": "runner", "description": "Optional, last. Written only while the owner has released the job to the runner (solos job go); a step child planned from a released job is released with it." }
   },
   "allOf": [
     {

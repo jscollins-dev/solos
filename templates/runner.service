@@ -1,0 +1,22 @@
+# A systemd user service that keeps `solos runner` going for one space, as one executor, on that executor's machine.
+# Copy to ~/.config/systemd/user/solos-runner@.service in the executor's own account (never root's, never the owner's),
+# then: systemctl --user enable --now solos-runner@<space>.service
+# The runner works only jobs the owner released (solos job go). The agent it starts is the "headless" launch entry in
+# the space's executors.json, which names the tools the agent may use; nothing here widens what the agent may do.
+[Unit]
+Description=SOLOS runner for space %i
+After=network-online.target
+
+[Service]
+Type=simple
+# The executor's identity and config, as for any solos command (docs/spec.md, "Finding things").
+Environment=SOLOS_EXECUTOR=<name>@<host>
+ExecStart=/usr/bin/env solos runner --space %i
+# A runner that stops is started again; the session it was running is recorded as cut short.
+Restart=on-failure
+RestartSec=60
+# Stop the worker with the runner.
+KillMode=control-group
+
+[Install]
+WantedBy=default.target
