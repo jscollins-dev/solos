@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
 
 const ok = (r, msg = '') => { assert.equal(r.code, 0, msg + (r.stdout || '') + (r.stderr || '')); return r.json; };
@@ -63,7 +64,7 @@ test('unsigned, mislabelled, unclaimed and owner-file commits are reported', () 
 
   const r = problems();
   assert.equal(r.code, 1);
-  const all = r.json.problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
+  const all = checkResult(r).problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
   assert.match(all, /^Unsigned work: is not signed$/m);
   assert.match(all, /^Pretend to be the owner: says Executor: owner@m0 but is signed by alpha@m1$/m);
   assert.match(all, new RegExp(`^Work on a job nobody gave me: is a hand commit on ${id} by alpha@m1, but nobody holds the claim$`, 'm'));
@@ -86,7 +87,7 @@ test('a push cannot authorise its own new key', () => {
 
   const r = alpha.run(['check', '--commits', `${base}..HEAD`]);
   assert.equal(r.code, 1);
-  const all = r.json.problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
+  const all = checkResult(r).problems.map(p => `${p.subject}: ${p.problem}`).join('\n');
   assert.match(all, /^Add a key: changes allowed_signers, which only owner may change/m);
   assert.match(all, /^Work as the new key: has no good signature from a key in allowed_signers/m);
   w.cleanup();
@@ -119,7 +120,7 @@ function twoHolders() {
   const file = id => alpha.git('ls-files', `*${id}-*.md`);
   return { w, owner, alpha, beta, a, b, file, base: head(alpha) };
 }
-const found = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return (r.json?.problems || []).map(p => `${p.subject}: ${p.problem}`); };
+const found = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return checkResult(r).problems.map(p => `${p.subject}: ${p.problem}`); };
 
 test('hook-skipping commits are caught: a stolen claim, work with no job, a forged solos commit', () => {
   const { w, alpha, a, b, file, base } = twoHolders();
@@ -281,7 +282,7 @@ function gated() {
   const file = ok(alpha.run(['job', 'show', id])).path;
   return { w, owner, alpha, id, base, file, twice: head(alpha) };
 }
-const problems = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return r.json?.problems?.map(p => p.problem).join('\n') ?? ''; };
+const problems = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return checkResult(r).problems.map(p => p.problem).join('\n'); };
 const handEdit = (m, id, file, fn, msg = 'Hand edit') => { edit(m, file, fn); commit(m, `${msg}\n\nJob: ${id}`); };
 const line = (who, kind, text) => `- 2026-12-05 10:00 ${who} (${kind}): ${text}\n`;
 

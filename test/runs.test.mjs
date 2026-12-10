@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runnerWorld, ok } from './helpers-runner.mjs';
+import { checkResult } from './check-result.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
 import { checkLine, readReport, makeLine, runsFile, FIELDS } from '../cli/lib/runs.mjs';
 
@@ -22,7 +23,7 @@ function trial(m, change, { id, event = 'ran', date } = {}) {
   commit(m, `Trial ${id}${trailers(m, id, event)}`, date);
   const r = m.run(['check', '--commits', `${base}..HEAD`]);
   m.git('reset', '-q', '--hard', base);
-  return (r.json?.problems || []).map(p => p.problem);
+  return checkResult(r).problems.map(p => p.problem);
 }
 const line = (over = {}) => JSON.stringify({ job: 'T1', executor: 'alpha@box', model: null, start: '2026-12-05T10:00:00Z', end: '2026-12-05T10:30:00Z', ending: 'done', tokens_in: null, tokens_out: null, cost: null, ...over });
 
@@ -133,7 +134,7 @@ test('a non-owner merge that brings in two sides\' runs lines is refused; rebasi
   edit(alpha, rel, () => [...beta.read(rel).trim().split('\n'), line({ job: id })].join('\n') + '\n');
   alpha.git('add', rel);
   assert.equal(gitAs(alpha, ['commit', '-q', '--no-verify', '--no-edit']).code, 0);
-  const problems = alpha.run(['check', '--commits', `${base}..HEAD`]).json.problems.map(p => p.problem);
+  const problems = checkResult(alpha.run(['check', '--commits', `${base}..HEAD`])).problems.map(p => p.problem);
   assert.ok(problems.some(p => /is a merge that changes \.solos\/runs\/\S+ beyond what its parents hold/.test(p)), problems.join('\n'));
   assert.ok(problems.some(p => /is a merge of lines that each changed .*\.solos\/runs\//.test(p)), problems.join('\n'));
   // Rebased instead, both lines survive and pass.

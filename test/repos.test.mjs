@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { git as runGit, gitSpawn } from './git.mjs';
 import { loadRepos, skippedBy } from '../cli/lib/repos.mjs';
 
@@ -49,7 +50,7 @@ function claimed() {
   ok(alpha.run(['start', id], { env: at('2026-12-01T12:00:00Z') }));
   ok(alpha.run(['checkpoint', id, 'Started'], { env: at('2026-12-01T12:10:00Z') }));
   const site = workRepo(w.root);
-  const check = (range = `${site.base}..HEAD`) => alpha.run(['check', '--repo', site.work, '--commits', range]);
+  const check = (range = `${site.base}..HEAD`) => { const r = alpha.run(['check', '--repo', site.work, '--commits', range]); checkResult(r); return r; };
   return { w, owner, alpha, id, ...site, check };
 }
 
@@ -174,7 +175,7 @@ test('with no range, commits before repos.json "since" are not checked; a range 
     assert.equal(r.since, '2026-12-01');
     const ranged = alpha.run(['check', '--repo', work, '--commits', `${base}..HEAD`]);
     assert.equal(ranged.code, 1);
-    assert.deepEqual(ranged.json.problems.map(p => p.subject), ['Before SOLOS']);
+    assert.deepEqual(checkResult(ranged).problems.map(p => p.subject), ['Before SOLOS']);
   } finally { w.cleanup(); }
 });
 

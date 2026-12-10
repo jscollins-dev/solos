@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
 import { ALLOWLIST, ANY, FROM_STEP, Unplanned } from '../cli/lib/allowlist.mjs';
 import { EVENTS } from '../cli/lib/events.mjs';
@@ -23,7 +24,7 @@ function signWith(w, m, name) {
 const commit = (m, msg) => { const r = gitAs(m, ['commit', '-q', '--no-verify', '-a', '-m', msg]); assert.equal(r.code, 0, r.stderr); };
 // A commit that claims to come from solos, as a hand-forged one would.
 const forge = (m, id, event, subject = 'Forged') => commit(m, `${subject} ${id}\n\nJob: ${id}\nEvent: ${event}\nExecutor: ${m.executor}\nVia: solos`);
-const found = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return (r.json?.problems || []).map(p => `${p.subject}: ${p.problem}`); };
+const found = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); return checkResult(r).problems.map(p => `${p.subject}: ${p.problem}`); };
 
 // owner, alpha and beta, each signing; the space has a pipeline, and beta is a relay.
 function signedWorld() {
@@ -167,7 +168,7 @@ test('every job-changing command, run as a non-owner where it allows one, makes 
   assert.match(names, /@@Plan \S+: 2 jobs[^\n]*\n\n(?:[AM]\t[^\n]+\n){3}[AM]\t/, 'job plan changes two new jobs, its parent and next-id in one commit');
 
   const r1 = alpha.run(['check', '--commits', `${base}..HEAD`]);
-  assert.equal(r1.code, 0, JSON.stringify(r1.json?.problems));
+  assert.equal(r1.code, 0, JSON.stringify(checkResult(r1).problems));
   assert.equal(r1.json.ok, true);
   assert.deepEqual(r1.json.problems, []);
   assert.ok(r1.json.checked >= listing.length - 1);
@@ -932,7 +933,7 @@ const newJob = (m, title, ...flags) => ok(m.run(['job', 'new', '--area', 'develo
 const started = (m, title, ...flags) => { const id = newJob(m, title, ...flags, '--start'); ok(m.run(['checkpoint', id, 'began'])); return id; };
 const show = (m, id) => ok(m.run(['job', 'show', id])).job;
 const status = m => m.git('status', '--porcelain', '--untracked-files=all');
-const clean = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); assert.deepEqual(r.json.problems, []); assert.equal(r.json.ok, true); };
+const clean = (m, base) => { const r = m.run(['check', '--commits', `${base}..HEAD`]); const j = checkResult(r); assert.deepEqual(j.problems, []); assert.equal(j.ok, true); };
 const refused = (m, args, re) => {
   const before = head(m);
   const r = m.run(args);

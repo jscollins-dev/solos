@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { world, solos as solosRun } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { git as runGit } from './git.mjs';
 import { withHooks, gitAs, edit } from './helpers-c.mjs';
 import { scanText, scanDiff } from '../cli/lib/secrets.mjs';
@@ -148,13 +149,13 @@ test('check passes on a fresh space and reports a hand-broken job', () => {
   const r1 = a.run(['job', 'new', '--area', 'development', 'One']);
   a.run(['job', 'new', '--area', 'marketing', 'Two', '--start']);
   let r = a.run(['check']);
-  assert.equal(r.code, 0, r.stdout + r.stderr); assert.deepEqual(r.json.problems, []);
+  assert.equal(r.code, 0, r.stdout + r.stderr); assert.deepEqual(checkResult(r).problems, []);
 
   edit(a, r1.json.path, t => t.replace('status: open', 'status: finished').replace('priority: 2\n', '').replace('claimed_by: none', 'claimed_by: alpha@m1').replace('parent: none', 'parent: T42'));
   edit(a, '.solos/next-id', () => '2\n');
   r = a.run(['check']);
   assert.equal(r.code, 1); assert.equal(r.json.ok, false);
-  const text = r.json.problems.map(p => `${p.path}: ${p.problem}`).join('\n');
+  const text = checkResult(r).problems.map(p => `${p.path}: ${p.problem}`).join('\n');
   assert.match(text, /T1-one\.md: missing fields: priority/);
   assert.match(text, /status "finished" is not one of/);
   assert.match(text, /all none or all set/);
@@ -168,7 +169,7 @@ test('check --all reports a stale claim; a recent checkpoint by the holder keeps
   const { path: rel } = a.run(['job', 'new', '--area', 'development', 'Old claim', '--start'], { env: { SOLOS_NOW: '2026-12-01T09:00:00Z' } }).json;
   assert.equal(a.run(['check']).code, 0);
   let r = a.run(['check', '--all']);
-  assert.equal(r.code, 1); assert.match(r.json.problems[0].problem, /stale claim: alpha@m1/);
+  assert.equal(r.code, 1); assert.match(checkResult(r).problems[0].problem, /stale claim: alpha@m1/);
   edit(a, rel, t => t + '- 2026-12-04 10:00 alpha@m1: still going\n');
   r = a.run(['check', '--all']);
   assert.equal(r.code, 0, JSON.stringify(r.json));

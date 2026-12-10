@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { world, CLI } from './helpers.mjs';
+import { checkResult } from './check-result.mjs';
 import { gitAs, edit } from './helpers-c.mjs';
 
 export const ok = (r, msg = '') => { if (r.code !== 0) throw new Error(`${msg} exit ${r.code}: ${r.stdout}${r.stderr || ''}`); return r.json; };
@@ -113,7 +114,7 @@ export function runnerWorld(alphaExtra = {}) {
   const show = (m, id) => { sync(m); return ok(m.run(['job', 'show', id])).job; };
   const newJob = (title, ...flags) => ok(owner.run(['job', 'new', '--area', 'development', ...flags, title])).id;
   const release = (id, ...flags) => { sync(owner); return ok(owner.run(['job', 'go', id, ...flags])); };
-  const check = m => { sync(m); return m.run(['check', '--commits', `${base}..HEAD`]); };
+  const check = m => { sync(m); const r = m.run(['check', '--commits', `${base}..HEAD`]); checkResult(r); return r; };
   const runs = m => { sync(m); const dir = path.join(m.space, '.solos', 'runs'); return fs.existsSync(dir) ? fs.readdirSync(dir).flatMap(f => fs.readFileSync(path.join(dir, f), 'utf8').trim().split('\n').filter(Boolean).map(l => ({ file: f, ...JSON.parse(l) }))) : []; };
   const stateFile = path.join(alpha.dir, 'state', 'runner', 'test', 'alpha@box', 'state.json');
   const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
