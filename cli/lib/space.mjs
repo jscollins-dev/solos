@@ -14,6 +14,8 @@ export class Space {
   get prefix() { return this.json.job_prefix; }
   get owner() { return this.json.owner; }
   get areas() { return this.json.areas || []; }
+  // When true, a new job needs a check, or an explicit waiver (job new --no-check).
+  get requiresCheck() { return this.json.require_check === true; }
   // Executors the owner lets record the owner's answers given elsewhere (a chat): answers only, never approvals.
   get relays() { return Array.isArray(this.json.relays) ? this.json.relays : []; }
   isRelay(exec) { return this.relays.includes(exec); }

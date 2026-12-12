@@ -45,6 +45,8 @@ Local claim records live in `<state>/claims/<space>/<id>.json`: `{ "id", "space"
 }
 ```
 
+Optional: `"require_check": true`. Then `solos job new` refuses a job with no check unless it is given `--check "<command>"` or, to say plainly that nothing can test it, `--no-check` (which writes `check: none`). It applies to every creator, owner and agents, and is checked only when a job is made: CI does not re-check it, and `job edit --check none` still clears a check as before. Without the field, nothing changes.
+
 ### `executors.json` (space root)
 
 ```json

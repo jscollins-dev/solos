@@ -30,6 +30,7 @@ function checkSpaceJson(j, add) {
     if (!(k in j)) add('space.json', `missing field "${k}"`);
     else if (!ok(j[k])) add('space.json', `field "${k}" has an invalid value`);
   }
+  if ('require_check' in j && typeof j.require_check !== 'boolean') add('space.json', 'field "require_check" has an invalid value');
 }
 
 function checkExecutors(space, add) {

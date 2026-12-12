@@ -14,8 +14,8 @@ import { checkFlag } from '../lib/proof.mjs';
 
 export const meta = {
   name: 'job new', summary: 'Creates a job with the next id. --start also claims it.',
-  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--never n, or --never alone for your editor] [--model m [--expensive]] [--next "..."] [--check "<command>"] [--start]',
-  booleans: ['start', 'review', 'expensive'],
+  usage: 'solos job new <space>/<area> "<title>" [--area <area>] [--project p] [--client c] [--parent id] [--depends-on id,id] [--review-of id] [--priority 1-3] [--review] [--goal g, or --goal alone for your editor] [--never n, or --never alone for your editor] [--model m [--expensive]] [--next "..."] [--check "<command>" | --no-check] [--start]',
+  booleans: ['start', 'review', 'expensive', 'no-check'],
 };
 
 export async function run(ctx) {
@@ -32,6 +32,10 @@ export async function run(ctx) {
   const never = f.never === true ? editText('', 'never') : typeof f.never === 'string' ? f.never.trim() : '';
   if ('never' in f && !never) usage('--never needs text.', 'solos job new ... --never "<what the work must not do>"');
   const check = checkFlag(f.check);
+  if (f['no-check'] && check !== 'none') usage('--check and --no-check contradict each other.', 'Give a check command, or --no-check to go without one.');
+  if (space.requiresCheck && check === 'none' && !f['no-check'])
+    usage(`${space.name} requires every job to have a check, and this one has none.`,
+      'Add --check "<command>": one shell command that passes only when the work is done. If nothing can test this job, say so with --no-check.');
   const model = typeof f.model === 'string' ? f.model : 'none';
   assertModelChoice(space, exec, model, f);
   const priority = String(f.priority || 2);
